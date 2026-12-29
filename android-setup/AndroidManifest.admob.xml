@@ -1,0 +1,19 @@
+<!--
+  Paste this <meta-data> element inside your Android app's
+  android/app/src/main/AndroidManifest.xml within the <application> tag.
+
+  Replace the sample App ID below with your live Google AdMob App ID
+  before publishing your signed .aab to Google Play Store.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application>
+        <!-- Google AdMob App ID (official TEST ID — replace before Play Store release) -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-3940256099942544~3347511713" />
+    </application>
+</manifest>

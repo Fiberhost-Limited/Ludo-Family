@@ -1,0 +1,6 @@
+{
+  "name": "Ludo Family",
+  "description": "Classic multiplayer Ludo board game with online rooms, local Pass & Play, smart AI opponents, AdMob rewarded ads integration, and Google Play packaging guide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
