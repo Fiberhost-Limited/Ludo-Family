@@ -91,12 +91,25 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
     (!interactiveColor || interactiveColor === activePlayer.color) &&
     !activePlayer.isBot;
 
-  // Step-by-step cell-by-cell ("1 ghor 1 ghor") hop animation state
-  const prevStepsRef = useRef<Record<string, number>>({});
+  // Pure visual step state decoupled from game state so the DOM NEVER flashes at the final cell before stepping 1-by-1
+  const buildStepMap = (players: LudoGameState['players']): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const player of players) {
+      for (const pawn of player.pawns) {
+        map[`${pawn.color}-${pawn.id}`] = pawn.step;
+      }
+    }
+    return map;
+  };
+
+  const prevTargetRef = useRef<Record<string, number>>(buildStepMap(game.players));
   const hopTimersRef = useRef<Record<string, number[]>>({});
   const hopNonceRef = useRef(0);
-  const [stepOverrides, setStepOverrides] = useState<Record<string, number>>({});
+  const [displaySteps, setDisplaySteps] = useState<Record<string, number>>(() =>
+    buildStepMap(game.players),
+  );
   const [hopPulse, setHopPulse] = useState<Record<string, number>>({});
+  const [hoppingKeys, setHoppingKeys] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const timersMap = hopTimersRef.current;
@@ -107,109 +120,122 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
 
   useEffect(() => {
     if (compactPreview) return;
-    const STEP_MS = 230;
-    const nextPrev: Record<string, number> = {};
+    const STEP_MS = 235;
+    const immediateUpdates: Record<string, number> = {};
+    const clearHopKeys: string[] = [];
 
     for (const player of game.players) {
       for (const pawn of player.pawns) {
         const key = `${pawn.color}-${pawn.id}`;
         const target = pawn.step;
-        const prev = prevStepsRef.current[key];
-        nextPrev[key] = target;
+        const prev = prevTargetRef.current[key];
+        prevTargetRef.current[key] = target;
 
-        if (prev === undefined || prev === target) continue;
+        if (prev === undefined) {
+          immediateUpdates[key] = target;
+          continue;
+        }
+        if (prev === target) continue;
 
-        // Clear any prior queued animation for this pawn
+        // Cancel any in-flight animation for this pawn before queuing the new move
         if (hopTimersRef.current[key]) {
           hopTimersRef.current[key].forEach((id) => window.clearTimeout(id));
           delete hopTimersRef.current[key];
         }
 
-        // Only animate cell-by-cell forward moves (captures return straight to yard)
+        // Only animate forward moves cell-by-cell; captures/undo/restart snap straight to target
         if (target > prev && prev >= -1) {
-          const sequence: number[] = [];
           if (prev === -1) {
-            sequence.push(target);
-          } else {
-            for (let s = prev + 1; s <= target; s++) {
-              sequence.push(s);
-            }
-          }
-
-          if (sequence.length > 0) {
-            const first = sequence[0];
+            // Leaving yard onto start square: single crisp hop straight to target
             hopNonceRef.current += 1;
-            const firstPulse = hopNonceRef.current;
+            const pulseId = hopNonceRef.current;
+            immediateUpdates[key] = target;
+            setHopPulse((curr) => ({ ...curr, [key]: pulseId }));
+            setHoppingKeys((curr) => ({ ...curr, [key]: true }));
+            const endId = window.setTimeout(() => {
+              setHoppingKeys((curr) => {
+                const copy = { ...curr };
+                delete copy[key];
+                return copy;
+              });
+              delete hopTimersRef.current[key];
+            }, STEP_MS);
+            hopTimersRef.current[key] = [endId];
+          } else {
+            // displaySteps[key] is STILL `prev` on screen — step forward strictly 1 cell at a time!
+            const totalSteps = target - prev;
+            const ids: number[] = [];
 
-            setStepOverrides((curr) => ({ ...curr, [key]: first }));
-            setHopPulse((curr) => ({ ...curr, [key]: firstPulse }));
+            for (let i = 1; i <= totalSteps; i++) {
+              const stepVal = prev + i;
+              const delayMs = i === 1 ? 16 : (i - 1) * STEP_MS + 16;
 
-            if (sequence.length === 1) {
-              const clearId = window.setTimeout(() => {
-                setStepOverrides((curr) => {
-                  const copy = { ...curr };
-                  delete copy[key];
-                  return copy;
-                });
-              }, STEP_MS);
-              hopTimersRef.current[key] = [clearId];
-            } else {
-              const ids: number[] = [];
-              for (let i = 1; i < sequence.length; i++) {
-                const nextStepVal = sequence[i];
-                const isLast = i === sequence.length - 1;
-                const id = window.setTimeout(() => {
-                  hopNonceRef.current += 1;
-                  const pulseId = hopNonceRef.current;
-                  setHopPulse((curr) => ({ ...curr, [key]: pulseId }));
-                  if (!isLast) {
-                    sfx.move();
-                    setStepOverrides((curr) => ({ ...curr, [key]: nextStepVal }));
-                  } else {
-                    setStepOverrides((curr) => {
-                      const copy = { ...curr };
-                      delete copy[key];
-                      return copy;
-                    });
-                    delete hopTimersRef.current[key];
-                  }
-                }, i * STEP_MS);
-                ids.push(id);
-              }
-              hopTimersRef.current[key] = ids;
+              const id = window.setTimeout(() => {
+                hopNonceRef.current += 1;
+                const pulseId = hopNonceRef.current;
+                if (i > 1) sfx.move();
+                setDisplaySteps((curr) => ({ ...curr, [key]: stepVal }));
+                setHopPulse((curr) => ({ ...curr, [key]: pulseId }));
+                setHoppingKeys((curr) => ({ ...curr, [key]: true }));
+              }, delayMs);
+              ids.push(id);
             }
+
+            // Clear hopping flag right after the final step finishes landing
+            const doneId = window.setTimeout(() => {
+              setHoppingKeys((curr) => {
+                const copy = { ...curr };
+                delete copy[key];
+                return copy;
+              });
+              delete hopTimersRef.current[key];
+            }, totalSteps * STEP_MS + 20);
+            ids.push(doneId);
+
+            hopTimersRef.current[key] = ids;
           }
         } else {
-          // Pawn sent back to yard (capture) — remove override immediately
-          setStepOverrides((curr) => {
-            if (!(key in curr)) return curr;
-            const copy = { ...curr };
-            delete copy[key];
-            return copy;
-          });
+          // Captured back to yard, undone, or restarted — sync immediately
+          immediateUpdates[key] = target;
+          clearHopKeys.push(key);
         }
       }
     }
 
-    prevStepsRef.current = nextPrev;
+    if (Object.keys(immediateUpdates).length > 0) {
+      setDisplaySteps((curr) => ({ ...curr, ...immediateUpdates }));
+    }
+    if (clearHopKeys.length > 0) {
+      setHoppingKeys((curr) => {
+        const next = { ...curr };
+        for (const k of clearHopKeys) delete next[k];
+        return next;
+      });
+    }
   }, [game.players, compactPreview]);
 
   const placedPawns = useMemo(() => {
-    const groups = new Map<string, Array<{ pawn: PawnState; visualPawn: PawnState; key: string }>>();
+    const groups = new Map<
+      string,
+      Array<{ pawn: PawnState; visualPawn: PawnState; key: string; stableOrder: number }>
+    >();
 
-    for (const player of game.players) {
-      for (const pawn of player.pawns) {
+    game.players.forEach((player, pIdx) => {
+      player.pawns.forEach((pawn) => {
         const key = `${pawn.color}-${pawn.id}`;
-        const overrideStep = stepOverrides[key];
-        const visualPawn: PawnState =
-          overrideStep !== undefined ? { ...pawn, step: overrideStep } : pawn;
+        const displayedStep = compactPreview
+          ? pawn.step
+          : displaySteps[key] !== undefined
+            ? displaySteps[key]
+            : pawn.step;
+        const visualPawn: PawnState = { ...pawn, step: displayedStep };
         const center = getPawnCenter(visualPawn);
         const groupKey = `${Math.round(center.row * 100)}-${Math.round(center.col * 100)}`;
         const list = groups.get(groupKey) ?? [];
-        list.push({ pawn, visualPawn, key });
+        list.push({ pawn, visualPawn, key, stableOrder: pIdx * 10 + pawn.id });
         groups.set(groupKey, list);
-      }
-    }
+      });
+    });
 
     const result: Array<{
       pawn: PawnState;
@@ -220,27 +246,14 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
       movable: boolean;
       hopId: number;
       isHopping: boolean;
+      stableOrder: number;
     }> = [];
 
     for (const items of groups.values()) {
       const count = items.length;
-      items.sort((a, b) => {
-        const aMov =
-          canInteract &&
-          activePlayer?.color === a.pawn.color &&
-          game.movablePawnIds.includes(a.pawn.id)
-            ? 1
-            : 0;
-        const bMov =
-          canInteract &&
-          activePlayer?.color === b.pawn.color &&
-          game.movablePawnIds.includes(b.pawn.id)
-            ? 1
-            : 0;
-        return aMov - bMov;
-      });
+      items.sort((a, b) => a.stableOrder - b.stableOrder);
 
-      items.forEach(({ pawn, visualPawn, key }, idx) => {
+      items.forEach(({ pawn, visualPawn, key, stableOrder }, idx) => {
         const base = getPawnCenter(visualPawn);
         let dx = 0;
         let dy = 0;
@@ -271,12 +284,7 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
         );
 
         const hopId = hopPulse[key] ?? 0;
-        const isHopping = hopId > 0 && (stepOverrides[key] !== undefined || Boolean(
-          game.lastMove &&
-            game.lastMove.color === pawn.color &&
-            game.lastMove.pawnId === pawn.id &&
-            game.lastMove.toStep === pawn.step,
-        ));
+        const isHopping = Boolean(hoppingKeys[key]);
 
         result.push({
           pawn,
@@ -287,14 +295,15 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
           movable,
           hopId,
           isHopping,
+          stableOrder,
         });
       });
     }
 
-    // Keep stable paint order except movable/hopping pieces on top
-    result.sort((a, b) => (Number(a.movable) + (a.isHopping ? 2 : 0)) - (Number(b.movable) + (b.isHopping ? 2 : 0)));
+    // Keep DOM order strictly stable so CSS transform transitions are NEVER cancelled or restarted mid-hop
+    result.sort((a, b) => a.stableOrder - b.stableOrder);
     return result;
-  }, [game.players, game.movablePawnIds, game.lastMove, activePlayer, canInteract, stepOverrides, hopPulse]);
+  }, [game.players, game.movablePawnIds, activePlayer, canInteract, compactPreview, displaySteps, hopPulse, hoppingKeys]);
 
   return (
     <div

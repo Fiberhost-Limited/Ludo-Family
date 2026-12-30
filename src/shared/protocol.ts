@@ -1,4 +1,4 @@
-import type { LudoGameState, LudoVariant, PlayerColor } from './ludoEngine.ts';
+import type { LudoGameState, LudoVariant, PlayerCareerStats, PlayerColor } from './ludoEngine.ts';
 
 export interface PublicRoomSummary {
   code: string;
@@ -9,6 +9,29 @@ export interface PublicRoomSummary {
   variant: LudoVariant;
   status: 'waiting' | 'playing' | 'finished';
   createdAt: number;
+}
+
+export interface FriendEntry {
+  fbId: string;
+  profileId: string | null;
+  name: string;
+  avatarUrl: string | null;
+  online: boolean;
+  roomCode: string | null;
+  stats: PlayerCareerStats | null;
+}
+
+export interface FriendsApiResponse {
+  facebookConfigured: boolean;
+  facebookConnected: boolean;
+  currentUser: {
+    fbId: string;
+    name: string;
+    avatarUrl: string | null;
+  } | null;
+  onlineFriends: FriendEntry[];
+  allFriends: FriendEntry[];
+  error?: string;
 }
 
 export interface RoomEmote {
@@ -32,8 +55,16 @@ export interface RoomSnapshot {
 }
 
 export type ClientMessage =
-  | { type: 'room:create'; name: string; maxPlayers: number; stake: number; variant?: LudoVariant }
-  | { type: 'room:join'; code: string; name: string }
+  | { type: 'presence:hello'; profileId: string }
+  | {
+      type: 'room:create';
+      name: string;
+      maxPlayers: number;
+      stake: number;
+      variant?: LudoVariant;
+      profileId?: string;
+    }
+  | { type: 'room:join'; code: string; name: string; profileId?: string }
   | { type: 'room:rejoin'; code: string; playerId: string; token: string }
   | { type: 'room:toggle_ready' }
   | { type: 'room:add_bot' }

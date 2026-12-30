@@ -60,6 +60,8 @@ function renderCompactFace(face: number, skin: DiceSkin) {
 interface InlineDiceBubbleProps {
   value: number | null;
   rollId: number;
+  lastRollColor?: PlayerSeat['color'];
+  seatColor: PlayerSeat['color'];
   canRoll: boolean;
   isActive: boolean;
   isWaitingForMove: boolean;
@@ -76,6 +78,8 @@ interface InlineDiceBubbleProps {
 const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
   value,
   rollId,
+  lastRollColor,
+  seatColor,
   canRoll,
   isActive,
   isWaitingForMove,
@@ -89,32 +93,53 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
   onUndo,
 }) => {
   const skin = diceSkin ?? getDiceSkinById('ivory');
-  const spinTurnsRef = useRef({ x: 0, y: 0 });
-  const [rotation, setRotation] = useState<{ x: number; y: number }>(() => {
+  const spinTurnsRef = useRef({ x: 0, y: 0, z: 0 });
+  const mountedRef = useRef(false);
+  // Seed lastRollRef with the current rollId on mount so switching turns never replays a previous player's roll
+  const lastRollRef = useRef<number>(rollId);
+  const [rotation, setRotation] = useState<{ x: number; y: number; z: number }>(() => {
     const base = FACE_ANGLES[value ?? 6];
-    return { x: base.x - 10, y: base.y + 12 };
+    return { x: base.x - 10, y: base.y + 12, z: 0 };
   });
-  const [bounceKey, setBounceKey] = useState(0);
+  const [bounceClass, setBounceClass] = useState<'none' | 'a' | 'b'>('none');
   const [isSpinning, setIsSpinning] = useState(false);
   const settleRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isActive || rollId === 0 || value === null) return;
+    if (!isActive) {
+      lastRollRef.current = rollId;
+      setIsSpinning(false);
+      return;
+    }
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      lastRollRef.current = rollId;
+      return;
+    }
+    if (rollId === 0 || value === null || rollId === lastRollRef.current) return;
+    lastRollRef.current = rollId;
+    if (lastRollColor && lastRollColor !== seatColor) return;
+
     spinTurnsRef.current.x += 2 + (rollId % 2 === 0 ? 1 : 0);
     spinTurnsRef.current.y += 2 + (rollId % 2 === 0 ? 0 : 1);
+    spinTurnsRef.current.z += rollId % 2 === 0 ? 1 : -1;
     const target = FACE_ANGLES[value] ?? FACE_ANGLES[6];
-    setRotation({
+    const nextRot = {
       x: spinTurnsRef.current.x * 360 + target.x,
       y: spinTurnsRef.current.y * 360 + target.y,
-    });
-    setBounceKey((k) => k + 1);
+      z: spinTurnsRef.current.z * 360,
+    };
+
     setIsSpinning(true);
+    setRotation(nextRot);
+    setBounceClass((prev) => (prev === 'a' ? 'b' : 'a'));
+
     if (settleRef.current !== null) window.clearTimeout(settleRef.current);
-    settleRef.current = window.setTimeout(() => setIsSpinning(false), 920);
+    settleRef.current = window.setTimeout(() => setIsSpinning(false), 960);
     return () => {
       if (settleRef.current !== null) window.clearTimeout(settleRef.current);
     };
-  }, [isActive, rollId, value]);
+  }, [isActive, rollId, lastRollColor, seatColor, value]);
 
   if (!isActive) return null;
 
@@ -130,7 +155,7 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
         onClick={canRoll ? onRoll : undefined}
         disabled={!canRoll}
         aria-label={canRoll ? 'Roll dice' : `Dice shows ${value ?? 'waiting'}`}
-        className={`relative flex h-[70px] w-[70px] shrink-0 items-center justify-center rounded-2xl border transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
+        className={`relative flex h-[70px] w-[70px] shrink-0 items-center justify-center overflow-visible rounded-2xl border transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
           canRoll
             ? 'ios-glass-strong cursor-pointer border-white/75 hover:brightness-110 active:scale-95'
             : 'ios-glass cursor-default border-white/35'
@@ -155,13 +180,18 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
 
         <div className="dice-scene--compact relative flex items-center justify-center">
           <div
-            key={`ib-${bounceKey}`}
-            className={bounceKey > 0 ? 'animate-dice-bounce' : undefined}
+            className={`dice-bounce-wrap ${
+              bounceClass === 'a'
+                ? 'animate-dice-bounce'
+                : bounceClass === 'b'
+                  ? 'animate-dice-bounce-alt'
+                  : ''
+            }`}
           >
             <div
               className={`dice-cube dice-cube--compact ${!isSpinning ? 'dice-cube--idle' : ''}`}
               style={{
-                transform: `rotateX(${rotation.x}deg) rotateY(${rotation.y}deg)`,
+                transform: `rotateX(${rotation.x}deg) rotateY(${rotation.y}deg) rotateZ(${rotation.z}deg)`,
               }}
             >
               {[1, 2, 3, 4, 5, 6].map((f) => renderCompactFace(f, skin))}
@@ -224,6 +254,7 @@ interface CornerPlayerPodProps {
   position?: 'top' | 'bottom';
   diceValue?: number | null;
   diceRollId?: number;
+  lastRollColor?: PlayerSeat['color'];
   diceSkin?: DiceSkin;
   canRoll?: boolean;
   isWaitingForMove?: boolean;
@@ -250,6 +281,7 @@ export const CornerPlayerPod: React.FC<CornerPlayerPodProps> = ({
   position = 'bottom',
   diceValue = null,
   diceRollId = 0,
+  lastRollColor,
   diceSkin,
   canRoll = false,
   isWaitingForMove = false,
@@ -391,6 +423,8 @@ export const CornerPlayerPod: React.FC<CornerPlayerPodProps> = ({
           >
             <HumanAvatar
               index={avatarIndex ?? pickHumanAvatarIndex(`${seat.id}-${seat.color}`)}
+              imageUrl={seat.avatarUrl}
+              alt={seat.name}
               className="h-full w-full"
             />
           </button>
@@ -411,6 +445,8 @@ export const CornerPlayerPod: React.FC<CornerPlayerPodProps> = ({
           <InlineDiceBubble
             value={diceValue}
             rollId={diceRollId}
+            lastRollColor={lastRollColor}
+            seatColor={seat.color}
             canRoll={canRoll}
             isActive={isActive}
             isWaitingForMove={isWaitingForMove}

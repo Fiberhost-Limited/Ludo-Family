@@ -72,7 +72,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       : 0;
 
   return (
-    <div className="relative mx-auto flex w-full max-w-2xl flex-col gap-5 px-3 pb-28 pt-4 sm:px-5 lg:pb-14 lg:pt-6">
+    <div className="relative mx-auto flex w-full max-w-2xl flex-col gap-5 px-3 pb-3 pt-4 sm:px-5 lg:pb-4 lg:pt-6">
       {/* Subtle translucent center watermark emblem (original Ludo Family brand) */}
       <div
         aria-hidden="true"
@@ -349,7 +349,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="font-display text-lg font-extrabold leading-tight drop-shadow-sm">
               2 Player
             </div>
-            <div className="text-[11px] font-semibold text-white/90">Quick Duel · vs AI</div>
+            <div className="text-[11px] font-semibold text-white/90">Offline · Pass & Play</div>
           </div>
         </button>
 
@@ -380,7 +380,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="font-display text-lg font-extrabold leading-tight drop-shadow-sm">
               4 Player
             </div>
-            <div className="text-[11px] font-semibold text-white/90">Classic Match · 4P</div>
+            <div className="text-[11px] font-semibold text-white/90">Offline · Pass & Play</div>
           </div>
         </button>
       </section>

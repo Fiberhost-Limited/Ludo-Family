@@ -39,6 +39,7 @@ import {
 } from './shared/ludoEngine';
 import type {
   ClientMessage,
+  FriendsApiResponse,
   PublicRoomSummary,
   RoomEmote,
   RoomSnapshot,
@@ -46,7 +47,11 @@ import type {
 } from './shared/protocol';
 import { LudoBoard } from './components/LudoBoard';
 import { CornerPlayerPod } from './components/CornerPlayerPod';
-import { HumanAvatar, pickHumanAvatarIndex } from './components/HumanAvatar';
+import {
+  HumanAvatar,
+  getHumanPresetById,
+  pickHumanAvatarIndex,
+} from './components/HumanAvatar';
 import { OnlineRoomLobby } from './components/OnlineRoomLobby';
 import { RewardedAdModal } from './components/RewardedAdModal';
 import { VictoryModal } from './components/VictoryModal';
@@ -134,6 +139,8 @@ export default function App() {
   const [onlineRoom, setOnlineRoom] = useState<RoomSnapshot | null>(null);
   const [openRooms, setOpenRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [friendsData, setFriendsData] = useState<FriendsApiResponse | null>(null);
+  const [loadingFriends, setLoadingFriends] = useState(false);
   const [wsError, setWsError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeEmote, setActiveEmote] = useState<RoomEmote | null>(null);
@@ -163,6 +170,10 @@ export default function App() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const botTimerRef = useRef<number | null>(null);
+  const handoffTimerRef = useRef<number | null>(null);
+  const sfxDelayTimerRef = useRef<number | null>(null);
+  const pendingRollHandoffRef = useRef(false);
+  const [pendingRollHandoff, setPendingRollHandoff] = useState(false);
   const isOnline = useOnlineStatus();
 
   const activeGame: LudoGameState | null =
@@ -177,11 +188,35 @@ export default function App() {
     configureFeedback(profile.soundEnabled, profile.hapticsEnabled, profile.musicEnabled);
     document.documentElement.dataset.colorScheme = profile.colorScheme;
     document.documentElement.dataset.reducedMotion = String(profile.reducedMotion);
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', profile.colorScheme === 'dark' ? '#6b2468' : '#7f57d8');
+    }
   }, [profile]);
+
+  // Automatically sync every user's auto-created profile & game record to the server
+  useEffect(() => {
+    if (!isOnline) return;
+    const timer = window.setTimeout(() => {
+      void fetch('/api/profile/sync', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profileId: profile.playerId,
+          name: profile.name,
+          stats: profile.stats,
+        }),
+      }).catch(() => {
+        // Ignore transient offline sync errors
+      });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [isOnline, profile.playerId, profile.name, profile.stats]);
 
   // Auto-save unfinished offline matches so leaving or reloading resumes from the exact spot
   useEffect(() => {
-    if (!localGame || onlineRoom) return;
+    if (!localGame || onlineRoom || pendingRollHandoff) return;
     if (localGame.status === 'playing') {
       const payload: SavedOfflineMatch = {
         game: localGame,
@@ -196,7 +231,7 @@ export default function App() {
       setSavedOffline(null);
       setUndoStack([]);
     }
-  }, [localGame, onlineRoom, matchAvatarSeed, undoStack]);
+  }, [localGame, onlineRoom, pendingRollHandoff, matchAvatarSeed, undoStack]);
 
   useEffect(() => {
     initializeAdMob().catch(() => {});
@@ -251,7 +286,153 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => () => clearLocalBotTimer(), [clearLocalBotTimer]);
+  const clearRollHandoff = useCallback(() => {
+    if (handoffTimerRef.current !== null) {
+      window.clearTimeout(handoffTimerRef.current);
+      handoffTimerRef.current = null;
+    }
+    if (sfxDelayTimerRef.current !== null) {
+      window.clearTimeout(sfxDelayTimerRef.current);
+      sfxDelayTimerRef.current = null;
+    }
+    pendingRollHandoffRef.current = false;
+    setPendingRollHandoff(false);
+  }, []);
+
+  const executeLocalRoll = useCallback(
+    (baseState: LudoGameState, saveUndo: boolean) => {
+      if (baseState.status !== 'playing' || baseState.phase !== 'roll') return;
+      if (pendingRollHandoffRef.current) return;
+
+      const roll = Math.floor(Math.random() * 6) + 1;
+      const outcome = applyDiceRoll(baseState, roll);
+
+      if (saveUndo) {
+        setUndoStack((prev) => [...prev.slice(-7), baseState]);
+      }
+
+      // Always play the realistic dice roll sound right as the cube begins tumbling
+      sfx.roll();
+
+      if (outcome.event === 'no_move' || outcome.event === 'triple_six') {
+        // Keep the dice on the rolling player so the full 950ms tumble & landed number are clearly visible
+        clearRollHandoff();
+        pendingRollHandoffRef.current = true;
+        setPendingRollHandoff(true);
+
+        const revealState: LudoGameState = {
+          ...outcome.state,
+          turnIndex: baseState.turnIndex,
+          turnNumber: baseState.turnNumber,
+          phase: 'move',
+          movablePawnIds: [],
+          turnStartedAt: Date.now(),
+        };
+        setLocalGame(revealState);
+
+        sfxDelayTimerRef.current = window.setTimeout(() => {
+          sfxDelayTimerRef.current = null;
+          if (outcome.event === 'triple_six') sfx.tripleSix();
+          else sfx.noMove();
+        }, 930);
+
+        handoffTimerRef.current = window.setTimeout(() => {
+          handoffTimerRef.current = null;
+          pendingRollHandoffRef.current = false;
+          setPendingRollHandoff(false);
+          setLocalGame({ ...outcome.state, turnStartedAt: Date.now() });
+        }, 1520);
+      } else {
+        setLocalGame(outcome.state);
+      }
+    },
+    [clearRollHandoff],
+  );
+
+  const executeLocalMove = useCallback(
+    (baseState: LudoGameState, pawnId: number, saveUndo: boolean) => {
+      if (baseState.status !== 'playing' || baseState.phase !== 'move') return;
+      if (pendingRollHandoffRef.current) return;
+
+      const outcome = applyPawnMove(baseState, pawnId);
+      if (!outcome) return;
+
+      if (saveUndo) {
+        setUndoStack((prev) => [...prev.slice(-7), baseState]);
+      }
+
+      const moveInfo = outcome.state.lastMove;
+      const steps = moveInfo
+        ? moveInfo.fromStep === -1
+          ? 1
+          : Math.max(1, moveInfo.toStep - moveInfo.fromStep)
+        : 1;
+      const landMs = steps * 235;
+      const handoffMs = landMs + 260;
+
+      // Hold captured opponent pawns on their square until the moving pawn actually lands
+      const capturedSet = new Set(outcome.captured.map((c) => `${c.color}-${c.pawnId}`));
+      const movingPlayers =
+        capturedSet.size > 0
+          ? outcome.state.players.map((p) => {
+              const prevSeat = baseState.players.find((bp) => bp.color === p.color);
+              if (!prevSeat) return p;
+              return {
+                ...p,
+                pawns: p.pawns.map((pawn) => {
+                  const key = `${pawn.color}-${pawn.id}`;
+                  if (!capturedSet.has(key)) return pawn;
+                  const prevPawn = prevSeat.pawns.find((pp) => pp.id === pawn.id);
+                  return prevPawn ? { ...pawn, step: prevPawn.step } : pawn;
+                }),
+              };
+            })
+          : outcome.state.players;
+
+      clearRollHandoff();
+      pendingRollHandoffRef.current = true;
+      setPendingRollHandoff(true);
+
+      // Start the first hop sound immediately; special arrival sounds play right on landing
+      sfx.move();
+      if (outcome.playerFinished || outcome.gameOver || outcome.captured.length > 0 || outcome.reachedHome) {
+        sfxDelayTimerRef.current = window.setTimeout(() => {
+          sfxDelayTimerRef.current = null;
+          if (outcome.playerFinished || outcome.gameOver) sfx.win();
+          else if (outcome.captured.length > 0) sfx.capture();
+          else if (outcome.reachedHome) sfx.home();
+        }, landMs);
+      }
+
+      const movingState: LudoGameState = {
+        ...outcome.state,
+        players: movingPlayers,
+        status: 'playing',
+        turnIndex: baseState.turnIndex,
+        turnNumber: baseState.turnNumber,
+        phase: 'move',
+        movablePawnIds: [],
+        turnStartedAt: Date.now(),
+      };
+      setLocalGame(movingState);
+
+      handoffTimerRef.current = window.setTimeout(() => {
+        handoffTimerRef.current = null;
+        pendingRollHandoffRef.current = false;
+        setPendingRollHandoff(false);
+        setLocalGame({ ...outcome.state, turnStartedAt: Date.now() });
+      }, handoffMs);
+    },
+    [clearRollHandoff],
+  );
+
+  useEffect(
+    () => () => {
+      clearLocalBotTimer();
+      clearRollHandoff();
+    },
+    [clearLocalBotTimer, clearRollHandoff],
+  );
 
   const ensureSocket = useCallback((): Promise<WebSocket> => {
     return new Promise((resolve, reject) => {
@@ -264,6 +445,16 @@ export default function App() {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
       wsRef.current = ws;
+
+      const originalOnOpen = ws.onopen;
+      ws.addEventListener('open', () => {
+        try {
+          ws.send(JSON.stringify({ type: 'presence:hello', profileId: profile.playerId }));
+        } catch {
+          // Ignore
+        }
+      });
+      void originalOnOpen;
 
       const onOpen = () => {
         ws.removeEventListener('error', onError);
@@ -346,7 +537,56 @@ export default function App() {
         }
       };
     });
-  }, [fetchOpenRooms, showToast]);
+  }, [fetchOpenRooms, profile.playerId, showToast]);
+
+  const fetchFriends = useCallback(async () => {
+    setLoadingFriends(true);
+    try {
+      const resp = await fetch('/api/friends', { credentials: 'include' });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as FriendsApiResponse;
+      setFriendsData(data);
+      if (data.facebookConnected && data.currentUser) {
+        const fbUser = data.currentUser;
+        setProfile((prev) => {
+          const sameFb =
+            prev.facebook?.fbId === fbUser.fbId &&
+            prev.facebook?.avatarUrl === fbUser.avatarUrl &&
+            prev.avatarUrl === fbUser.avatarUrl;
+          if (sameFb) return prev;
+          return {
+            ...prev,
+            name: prev.name === 'Player 1' || !prev.name.trim() ? fbUser.name.slice(0, 18) : prev.name,
+            avatarUrl: fbUser.avatarUrl,
+            facebook: {
+              fbId: fbUser.fbId,
+              name: fbUser.name.slice(0, 18),
+              avatarUrl: fbUser.avatarUrl,
+            },
+          };
+        });
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setLoadingFriends(false);
+    }
+  }, []);
+
+  // Load Facebook status on startup and refresh friends list whenever visiting Friends page
+  useEffect(() => {
+    if (!isOnline) return;
+    void fetchFriends();
+  }, [isOnline, fetchFriends]);
+
+  useEffect(() => {
+    if (page !== 'friends' || !isOnline) return;
+    void fetchFriends();
+    const timer = window.setInterval(() => {
+      void fetchFriends();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [page, isOnline, fetchFriends]);
 
   const sendWs = useCallback(
     async (payload: ClientMessage) => {
@@ -389,42 +629,30 @@ export default function App() {
   // Local AI Bot automatic turns
   useEffect(() => {
     clearLocalBotTimer();
-    if (page !== 'game' || onlineRoom || !localGame || localGame.status !== 'playing') return;
+    if (
+      page !== 'game' ||
+      onlineRoom ||
+      !localGame ||
+      localGame.status !== 'playing' ||
+      pendingRollHandoff
+    ) {
+      return;
+    }
     const active = localGame.players[localGame.turnIndex];
     if (!active || !active.isBot) return;
 
     if (localGame.phase === 'roll') {
-      const lastMoveSteps = localGame.lastMove
-        ? Math.max(1, localGame.lastMove.toStep - Math.max(0, localGame.lastMove.fromStep))
-        : 0;
-      const rollDelayMs = lastMoveSteps > 0 ? Math.min(1850, 480 + lastMoveSteps * 235) : 520;
+      // Full pawn hop animation has already completed before handoff, so wait only a brief natural beat
       botTimerRef.current = window.setTimeout(() => {
-        setLocalGame((prev) => {
-          if (!prev || prev.status !== 'playing' || prev.phase !== 'roll') return prev;
-          const roll = Math.floor(Math.random() * 6) + 1;
-          const outcome = applyDiceRoll(prev, roll);
-          if (outcome.event === 'triple_six') sfx.tripleSix();
-          else if (outcome.event === 'no_move') sfx.noMove();
-          else sfx.roll();
-          return outcome.state;
-        });
-      }, rollDelayMs);
-    } else if (localGame.phase === 'move') {
+        executeLocalRoll(localGame, false);
+      }, 480);
+    } else if (localGame.phase === 'move' && localGame.movablePawnIds.length > 0) {
       botTimerRef.current = window.setTimeout(() => {
-        setLocalGame((prev) => {
-          if (!prev || prev.status !== 'playing' || prev.phase !== 'move') return prev;
-          const pawnId = chooseBestBotMove(prev, profile.aiDifficulty);
-          const outcome = applyPawnMove(prev, pawnId);
-          if (!outcome) return prev;
-          if (outcome.playerFinished || outcome.gameOver) sfx.win();
-          else if (outcome.captured.length > 0) sfx.capture();
-          else if (outcome.reachedHome) sfx.home();
-          else sfx.move();
-          return outcome.state;
-        });
+        const pawnId = chooseBestBotMove(localGame, profile.aiDifficulty);
+        executeLocalMove(localGame, pawnId, false);
       }, 1020);
     }
-  }, [page, onlineRoom, localGame, profile.aiDifficulty, clearLocalBotTimer]);
+  }, [page, onlineRoom, localGame, pendingRollHandoff, profile.aiDifficulty, clearLocalBotTimer, executeLocalRoll, executeLocalMove]);
 
   // Persist stats, coins & match history once when a match ends
   useEffect(() => {
@@ -483,6 +711,8 @@ export default function App() {
 
   const handleStartLocalMatch = (mode: 'ai' | 'local', playerNames: string[], variant: LudoVariant) => {
     sfx.click();
+    clearLocalBotTimer();
+    clearRollHandoff();
     setWsError(null);
     setOnlineRoom(null);
     setAutoPlayEnabled(false);
@@ -494,11 +724,21 @@ export default function App() {
     rewardedGameRef.current = null;
     setLastMatchReward({ coins: 0, gems: 0, doubled: false });
     const colors = getColorsForPlayerCount(playerNames.length);
+    const chosenLegend = getHumanPresetById(profile.avatarId);
+    const localPlayerPhoto = profile.customPhotoDataUrl
+      ? profile.customPhotoDataUrl
+      : profile.avatarMode === 'legend' && chosenLegend
+        ? chosenLegend.src
+        : profile.avatarMode === 'emblem'
+          ? null
+          : profile.avatarUrl || null;
     const seats = colors.map((color, idx) => ({
       id: mode === 'ai' && idx > 0 ? `bot-${idx}` : `local-${idx}`,
       name: playerNames[idx] || `Player ${idx + 1}`,
       color,
       isBot: mode === 'ai' && idx > 0,
+      ...(idx === 0 && localPlayerPhoto ? { avatarUrl: localPlayerPhoto } : {}),
+      ...(idx === 0 ? { careerStats: profile.stats } : {}),
     }));
     setLocalGame(createInitialGameState(mode, seats, 0, variant));
     setPage('game');
@@ -507,6 +747,8 @@ export default function App() {
   const handleResumeSavedMatch = () => {
     if (!savedOffline) return;
     sfx.click();
+    clearLocalBotTimer();
+    clearRollHandoff();
     setWsError(null);
     setOnlineRoom(null);
     setAutoPlayEnabled(false);
@@ -540,6 +782,7 @@ export default function App() {
       maxPlayers,
       stake,
       variant,
+      profileId: profile.playerId,
     });
   };
 
@@ -550,6 +793,7 @@ export default function App() {
       type: 'room:join',
       code,
       name: profile.name.trim() || 'Player',
+      profileId: profile.playerId,
     });
   };
 
@@ -561,17 +805,12 @@ export default function App() {
       sendWs({ type: 'game:roll' });
       return;
     }
+    if (pendingRollHandoffRef.current) return;
     const active = activeGame.players[activeGame.turnIndex];
     if (!active || active.isBot) return;
 
-    const roll = Math.floor(Math.random() * 6) + 1;
-    const outcome = applyDiceRoll(activeGame, roll);
-    if (outcome.event === 'triple_six') sfx.tripleSix();
-    else if (outcome.event === 'no_move') sfx.noMove();
-    else sfx.roll();
-    setUndoStack((prev) => [...prev.slice(-7), activeGame]);
-    setLocalGame(outcome.state);
-  }, [activeGame, onlineRoom, sendWs]);
+    executeLocalRoll(activeGame, true);
+  }, [activeGame, onlineRoom, sendWs, executeLocalRoll]);
 
   const handleMovePawn = useCallback(
     (pawnId: number) => {
@@ -582,37 +821,32 @@ export default function App() {
         sendWs({ type: 'game:move', pawnId });
         return;
       }
+      if (pendingRollHandoffRef.current) return;
       const active = activeGame.players[activeGame.turnIndex];
       if (!active || active.isBot) return;
 
-      const outcome = applyPawnMove(activeGame, pawnId);
-      if (!outcome) return;
-      if (outcome.playerFinished || outcome.gameOver) sfx.win();
-      else if (outcome.captured.length > 0) sfx.capture();
-      else if (outcome.reachedHome) sfx.home();
-      else sfx.move();
-      setUndoStack((prev) => [...prev.slice(-7), activeGame]);
-      setLocalGame(outcome.state);
+      executeLocalMove(activeGame, pawnId, true);
     },
-    [activeGame, onlineRoom, sendWs],
+    [activeGame, onlineRoom, sendWs, executeLocalMove],
   );
 
   // Full AUTO play: automatically rolls and picks best move for the human player when toggled ON
   useEffect(() => {
-    if (!autoPlayEnabled || page !== 'game' || pendingAd || !activeGame || activeGame.status !== 'playing') return;
+    if (
+      !autoPlayEnabled ||
+      page !== 'game' ||
+      pendingAd ||
+      pendingRollHandoff ||
+      !activeGame ||
+      activeGame.status !== 'playing'
+    ) {
+      return;
+    }
     const seat = activeGame.players[activeGame.turnIndex];
     if (!seat || seat.isBot) return;
     if (onlineRoom && seat.id !== onlineRoom.yourPlayerId) return;
 
-    const lastMoveSteps = activeGame.lastMove
-      ? Math.max(1, activeGame.lastMove.toStep - Math.max(0, activeGame.lastMove.fromStep))
-      : 0;
-    const autoDelayMs =
-      activeGame.phase === 'roll'
-        ? lastMoveSteps > 0
-          ? Math.min(1850, 480 + lastMoveSteps * 235)
-          : 520
-        : 1020;
+    const autoDelayMs = activeGame.phase === 'roll' ? 460 : 1020;
 
     const timer = window.setTimeout(() => {
       if (activeGame.phase === 'roll') {
@@ -623,11 +857,20 @@ export default function App() {
     }, autoDelayMs);
 
     return () => window.clearTimeout(timer);
-  }, [autoPlayEnabled, page, pendingAd, activeGame, onlineRoom, profile.aiDifficulty, handleRoll, handleMovePawn]);
+  }, [autoPlayEnabled, page, pendingAd, pendingRollHandoff, activeGame, onlineRoom, profile.aiDifficulty, handleRoll, handleMovePawn]);
 
   // Fast play: auto-move single forced token right after 3D die settles
   useEffect(() => {
-    if (autoPlayEnabled || !profile.autoMoveDefault || page !== 'game' || !activeGame || activeGame.status !== 'playing') return;
+    if (
+      autoPlayEnabled ||
+      !profile.autoMoveDefault ||
+      page !== 'game' ||
+      pendingRollHandoff ||
+      !activeGame ||
+      activeGame.status !== 'playing'
+    ) {
+      return;
+    }
     if (activeGame.phase !== 'move' || activeGame.movablePawnIds.length !== 1) return;
     const seat = activeGame.players[activeGame.turnIndex];
     if (!seat || seat.isBot) return;
@@ -638,12 +881,12 @@ export default function App() {
       handleMovePawn(forcedPawnId);
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [autoPlayEnabled, profile.autoMoveDefault, page, activeGame, onlineRoom, handleMovePawn]);
+  }, [autoPlayEnabled, profile.autoMoveDefault, page, pendingRollHandoff, activeGame, onlineRoom, handleMovePawn]);
 
   // 15-second turn countdown timer (auto-plays if your turn times out)
   useEffect(() => {
-    if (page !== 'game' || !activeGame || activeGame.status !== 'playing') {
-      setTurnSecondsLeft(TURN_DURATION_SEC);
+    if (page !== 'game' || !activeGame || activeGame.status !== 'playing' || pendingRollHandoff) {
+      if (!pendingRollHandoff) setTurnSecondsLeft(TURN_DURATION_SEC);
       return;
     }
 
@@ -767,6 +1010,7 @@ export default function App() {
       });
       return;
     }
+    clearRollHandoff();
     const prevSnapshot = undoStack[undoStack.length - 1];
     setAutoPlayEnabled(false);
     setUndoStack((prev) => prev.slice(0, -1));
@@ -782,6 +1026,7 @@ export default function App() {
   const handleBackToHome = () => {
     const finishedMatch = activeGame?.status === 'finished';
     clearLocalBotTimer();
+    clearRollHandoff();
     setAutoPlayEnabled(false);
     setSelectedStatsSeat(null);
     if (onlineRoom) {
@@ -799,6 +1044,8 @@ export default function App() {
 
   const handleRematch = () => {
     sfx.click();
+    clearLocalBotTimer();
+    clearRollHandoff();
     rewardedGameRef.current = null;
     setSelectedStatsSeat(null);
     setAutoPlayEnabled(false);
@@ -873,6 +1120,7 @@ export default function App() {
     activeGame &&
       activeGame.status === 'playing' &&
       activeGame.phase === 'roll' &&
+      !pendingRollHandoff &&
       activeSeat &&
       !activeSeat.isBot &&
       isYourOnlineTurn,
@@ -889,12 +1137,20 @@ export default function App() {
 
   const avatar = getAvatarById(profile.avatarId);
   const AvatarIcon = avatar.icon;
+  const activeLegendPreset = getHumanPresetById(profile.avatarId);
+  const headerProfilePhoto = profile.customPhotoDataUrl
+    ? profile.customPhotoDataUrl
+    : profile.avatarMode === 'legend' && activeLegendPreset
+      ? activeLegendPreset.src
+      : profile.avatarMode === 'emblem'
+        ? null
+        : profile.avatarUrl || null;
   const totalXp = profile.stats.wins * 120 + profile.stats.matchesPlayed * 35 + profile.stats.captures * 15;
   const playerLevel = 1 + Math.floor(totalXp / 300);
   const levelProgressXp = totalXp % 300;
 
   return (
-    <div className={`min-h-screen ${activeTheme.tableClass} text-white transition-colors duration-300`}>
+    <div className={`min-h-dvh ${activeTheme.tableClass} text-white transition-colors duration-300`}>
       {/* Global hub top bar (hidden during live match so the board arena gets the exact clean full-screen layout) */}
       {page !== 'game' && (
       <header className="sticky top-0 z-30 border-b border-white/25 bg-white/10 backdrop-blur-2xl backdrop-saturate-180 pt-safe">
@@ -908,10 +1164,19 @@ export default function App() {
           >
             <div className="relative flex h-11 w-11 items-center justify-center rounded-full p-[2px] shadow-[0_6px_18px_rgba(24,14,58,0.34)] ring-2 ring-amber-300/90 transition group-hover:scale-105">
               <div
-                className="flex h-full w-full items-center justify-center rounded-full text-white shadow-inner"
+                className="flex h-full w-full items-center justify-center overflow-hidden rounded-full text-white shadow-inner"
                 style={{ background: avatar.bg }}
               >
-                <AvatarIcon className="h-5 w-5 drop-shadow-sm" />
+                {headerProfilePhoto ? (
+                  <img
+                    src={headerProfilePhoto}
+                    alt={profile.name || 'Player'}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover object-top"
+                  />
+                ) : (
+                  <AvatarIcon className="h-5 w-5 drop-shadow-sm" />
+                )}
               </div>
               <span className="absolute -bottom-1.5 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-white/60 bg-[#3a1f6e]/90 px-1.5 py-[1px] font-mono-num text-[9px] font-bold text-amber-200 shadow-sm whitespace-nowrap">
                 <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
@@ -1046,10 +1311,10 @@ export default function App() {
               }}
               onQuickStartMatch={(playerCount) =>
                 handleStartLocalMatch(
-                  'ai',
+                  'local',
                   playerCount === 2
-                    ? [profile.name || 'Player 1', 'Arya (Bot)']
-                    : [profile.name || 'Player 1', 'Arya (Bot)', 'Kabir (Bot)', 'Mei (Bot)'],
+                    ? [profile.name || 'Player 1', 'Player 2']
+                    : [profile.name || 'Player 1', 'Player 2', 'Player 3', 'Player 4'],
                   playerCount === 2 ? 'quick' : 'classic',
                 )
               }
@@ -1077,7 +1342,7 @@ export default function App() {
               onOpenProfile={() => navigate('profile')}
             />
             {/* Non-gameplay AdMob Banner slot (never displayed during matches) */}
-            <div className="mx-auto mb-28 max-w-2xl px-3 sm:px-5 lg:mb-8">
+            <div className="mx-auto max-w-2xl px-3 pb-28 pt-2 sm:px-5 lg:pb-8">
               <div className="ios-glass flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-[11px] text-white/80">
                 <div className="flex items-center gap-2">
                   <span className="rounded-md bg-amber-300/25 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-amber-100 ring-1 ring-amber-200/40">
@@ -1110,11 +1375,40 @@ export default function App() {
           <OnlineHubPage
             initialTab={page}
             initialVariant={onlineInitialVariant}
+            profileId={profile.playerId}
             playerName={profile.name}
             coins={profile.coins}
             openRooms={openRooms}
             loadingRooms={loadingRooms}
             wsError={wsError}
+            friendsData={friendsData}
+            loadingFriends={loadingFriends}
+            onRefreshFriends={() => {
+              void fetchFriends();
+            }}
+            onFacebookConnected={() => {
+              showToast('Facebook connected! Profile photo synced.');
+              void fetchFriends();
+            }}
+            onFacebookDisconnected={() => {
+              setProfile((prev) => ({
+                ...prev,
+                avatarUrl: null,
+                facebook: null,
+              }));
+              setFriendsData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      facebookConnected: false,
+                      currentUser: null,
+                      onlineFriends: [],
+                      allFriends: [],
+                    }
+                  : null,
+              );
+              showToast('Facebook disconnected.');
+            }}
             onNameChange={(name) => setProfile((prev) => ({ ...prev, name }))}
             onCreateRoom={handleCreateOnline}
             onJoinRoom={handleJoinOnline}
@@ -1201,7 +1495,50 @@ export default function App() {
             onUpdateName={(name) => setProfile((prev) => ({ ...prev, name }))}
             onSelectAvatar={(avatarId) => {
               sfx.click();
-              setProfile((prev) => ({ ...prev, avatarId }));
+              setProfile((prev) => ({
+                ...prev,
+                avatarId,
+                customPhotoDataUrl: null,
+                avatarMode: 'emblem',
+              }));
+              showToast('Avatar icon updated!');
+            }}
+            onSelectLegend={(legendId) => {
+              sfx.click();
+              setProfile((prev) => ({
+                ...prev,
+                avatarId: legendId,
+                customPhotoDataUrl: null,
+                avatarMode: 'legend',
+              }));
+              showToast('Legend avatar selected!');
+            }}
+            onUseFacebookPhoto={() => {
+              sfx.click();
+              setProfile((prev) => ({
+                ...prev,
+                customPhotoDataUrl: null,
+                avatarMode: 'photo',
+              }));
+              showToast('Switched back to Facebook photo.');
+            }}
+            onUploadPhoto={(customPhotoDataUrl) => {
+              sfx.click();
+              setProfile((prev) => ({
+                ...prev,
+                customPhotoDataUrl,
+                avatarMode: 'photo',
+              }));
+              showToast('Profile photo updated!');
+            }}
+            onRemovePhoto={() => {
+              sfx.click();
+              setProfile((prev) => ({
+                ...prev,
+                customPhotoDataUrl: null,
+                avatarMode: prev.avatarUrl ? 'photo' : 'emblem',
+              }));
+              showToast('Profile photo removed.');
             }}
             onClaimDailyBonus={handleClaimDailyBonus}
           />
@@ -1319,6 +1656,7 @@ export default function App() {
                 position={position}
                 diceValue={activeGame.diceValue}
                 diceRollId={activeGame.lastRollId}
+                lastRollColor={activeGame.lastRollColor}
                 diceSkin={activeDiceSkin}
                 canRoll={canRoll && isSeatActive}
                 isWaitingForMove={activeGame.phase === 'move'}
@@ -1612,134 +1950,117 @@ export default function App() {
         const pal = COLOR_PALETTE[s.color];
         const homeCount = s.pawns.filter((p) => p.step === FINAL_STEP).length;
         const goalCount = getVariantGoalCount(activeGame.variant);
+        const careerStats = selectedStatsSeat.isYou ? profile.stats : s.careerStats ?? null;
         const careerWinRate =
-          profile.stats.matchesPlayed > 0
-            ? Math.round((profile.stats.wins / profile.stats.matchesPlayed) * 100)
+          careerStats && careerStats.matchesPlayed > 0
+            ? Math.round((careerStats.wins / careerStats.matchesPlayed) * 100)
             : 0;
         return (
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={`${s.name} player statistics`}
+            aria-label={`${s.name} player profile`}
             onClick={() => setSelectedStatsSeat(null)}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="ios-glass-modal relative w-full max-w-xs rounded-3xl p-5 text-white shadow-2xl"
+              className="ios-glass-modal relative w-full max-w-[290px] rounded-3xl p-4 text-white shadow-2xl"
             >
               <button
                 type="button"
                 onClick={() => setSelectedStatsSeat(null)}
-                aria-label="Close stats card"
-                className="absolute right-3 top-3 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white/90 transition hover:bg-white/30"
+                aria-label="Close profile card"
+                className="absolute right-3 top-3 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white/90 transition hover:bg-white/30"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
 
-              <div className="flex items-center gap-3.5">
+              <div className="flex items-center gap-3 pr-6">
                 <div
-                  className="h-16 w-16 shrink-0 overflow-hidden rounded-full shadow-lg ring-2"
+                  className="h-14 w-14 shrink-0 overflow-hidden rounded-full shadow-lg ring-2"
                   style={{ borderColor: pal.light, boxShadow: `0 0 0 2px ${pal.light}` }}
                 >
-                  <HumanAvatar index={selectedStatsSeat.avatarIndex} className="h-full w-full" />
+                  <HumanAvatar
+                    index={selectedStatsSeat.avatarIndex}
+                    imageUrl={s.avatarUrl}
+                    alt={s.name}
+                    className="h-full w-full"
+                  />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="font-display truncate text-lg font-bold leading-tight text-white">
+                  <h2 className="font-display truncate text-base font-bold leading-tight text-white">
                     {s.name}
                   </h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-bold">
                     <span
-                      className="rounded-full px-2 py-0.5 uppercase tracking-wide text-white shadow-sm"
+                      className="rounded-full px-2 py-0.5 uppercase tracking-wide text-white"
                       style={{ backgroundColor: pal.main }}
                     >
                       {s.color}
                     </span>
-                    {selectedStatsSeat.isYou && (
-                      <span className="rounded-full bg-amber-400/25 px-2 py-0.5 text-amber-200 ring-1 ring-amber-300/40">
-                        LVL {playerLevel}
-                      </span>
-                    )}
                     {s.isBot && (
-                      <span className="rounded-full bg-white/15 px-2 py-0.5 text-white/85">
-                        AI
-                      </span>
+                      <span className="rounded-full bg-white/15 px-2 py-0.5 text-white/85">AI</span>
                     )}
                     {s.team && (
                       <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-500/30 px-2 py-0.5 text-sky-100">
                         <Shield className="h-2.5 w-2.5" />
-                        Team {s.team}
+                        T{s.team}
                       </span>
                     )}
                   </div>
                 </div>
               </div>
 
-              <div className="mt-4">
-                <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-white/65">
-                  This Match
+              <div className="mt-3.5 grid grid-cols-3 gap-1.5 text-center">
+                <div className="rounded-2xl bg-white/12 py-2">
+                  <div className="font-mono-num text-sm font-bold">{homeCount}/{goalCount}</div>
+                  <div className="text-[9px] text-white/70">Home</div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-2xl bg-white/12 p-2.5 text-center ring-1 ring-white/15">
-                    <Crown className="mx-auto mb-0.5 h-3.5 w-3.5 text-amber-300" />
-                    <div className="font-mono-num text-sm font-bold">
-                      {homeCount}/{goalCount}
-                    </div>
-                    <div className="text-[9px] text-white/70">Home</div>
-                  </div>
-                  <div className="rounded-2xl bg-white/12 p-2.5 text-center ring-1 ring-white/15">
-                    <div className="font-mono-num text-sm font-bold text-rose-200">{s.captures}</div>
-                    <div className="mt-0.5 text-[9px] text-white/70">Captures</div>
-                  </div>
-                  <div className="rounded-2xl bg-white/12 p-2.5 text-center ring-1 ring-white/15">
-                    <div className="font-mono-num text-sm font-bold text-emerald-200">
-                      {s.sixesRolled}
-                    </div>
-                    <div className="mt-0.5 text-[9px] text-white/70">Sixes</div>
-                  </div>
+                <div className="rounded-2xl bg-white/12 py-2">
+                  <div className="font-mono-num text-sm font-bold text-rose-200">{s.captures}</div>
+                  <div className="text-[9px] text-white/70">KO</div>
+                </div>
+                <div className="rounded-2xl bg-white/12 py-2">
+                  <div className="font-mono-num text-sm font-bold text-emerald-200">{s.sixesRolled}</div>
+                  <div className="text-[9px] text-white/70">Sixes</div>
                 </div>
               </div>
 
-              {selectedStatsSeat.isYou && (
-                <>
-                  <div className="mt-4 border-t border-white/15 pt-3.5">
-                    <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-white/65">
-                      Career Statistics
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5 text-center">
-                      <div className="rounded-xl bg-white/10 py-2">
-                        <div className="font-mono-num text-xs font-bold">{profile.stats.matchesPlayed}</div>
-                        <div className="text-[9px] text-white/65">Played</div>
-                      </div>
-                      <div className="rounded-xl bg-white/10 py-2">
-                        <div className="font-mono-num text-xs font-bold text-amber-200">{profile.stats.wins}</div>
-                        <div className="text-[9px] text-white/65">Wins</div>
-                      </div>
-                      <div className="rounded-xl bg-white/10 py-2">
-                        <div className="font-mono-num text-xs font-bold text-emerald-200">{careerWinRate}%</div>
-                        <div className="text-[9px] text-white/65">Rate</div>
-                      </div>
-                      <div className="rounded-xl bg-white/10 py-2">
-                        <div className="font-mono-num text-xs font-bold">{profile.stats.captures}</div>
-                        <div className="text-[9px] text-white/65">KO</div>
-                      </div>
-                    </div>
+              {careerStats && (
+                <div className="mt-2.5 grid grid-cols-4 gap-1.5 border-t border-white/15 pt-2.5 text-center">
+                  <div className="rounded-xl bg-white/10 py-1.5">
+                    <div className="font-mono-num text-xs font-bold">{careerStats.matchesPlayed}</div>
+                    <div className="text-[9px] text-white/65">Played</div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedStatsSeat(null);
-                      if (!onlineRoom) {
-                        setLocalGame(null);
-                        setPage('profile');
-                      }
-                    }}
-                    className="mt-3.5 flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 text-xs font-extrabold text-[#2a1704] shadow-md transition hover:brightness-105 active:scale-[0.98]"
-                  >
-                    <User className="h-3.5 w-3.5" />
-                    <span>{onlineRoom ? 'Close' : 'Open Full Profile'}</span>
-                  </button>
-                </>
+                  <div className="rounded-xl bg-white/10 py-1.5">
+                    <div className="font-mono-num text-xs font-bold text-amber-200">{careerStats.wins}</div>
+                    <div className="text-[9px] text-white/65">Wins</div>
+                  </div>
+                  <div className="rounded-xl bg-white/10 py-1.5">
+                    <div className="font-mono-num text-xs font-bold text-emerald-200">{careerWinRate}%</div>
+                    <div className="text-[9px] text-white/65">Rate</div>
+                  </div>
+                  <div className="rounded-xl bg-white/10 py-1.5">
+                    <div className="font-mono-num text-xs font-bold">{careerStats.captures}</div>
+                    <div className="text-[9px] text-white/65">KO</div>
+                  </div>
+                </div>
+              )}
+
+              {selectedStatsSeat.isYou && !onlineRoom && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStatsSeat(null);
+                    setLocalGame(null);
+                    setPage('profile');
+                  }}
+                  className="mt-3 flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-amber-300 to-amber-500 text-xs font-extrabold text-[#2a1704] shadow-md transition hover:brightness-105 active:scale-[0.98]"
+                >
+                  <User className="h-3.5 w-3.5" />
+                  <span>Full Profile</span>
+                </button>
               )}
             </div>
           </div>

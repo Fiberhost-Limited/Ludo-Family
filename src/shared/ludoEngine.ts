@@ -47,6 +47,13 @@ export interface PawnState {
   step: number;
 }
 
+export interface PlayerCareerStats {
+  matchesPlayed: number;
+  wins: number;
+  captures: number;
+  sixesRolled: number;
+}
+
 export interface PlayerSeat {
   id: string;
   name: string;
@@ -56,6 +63,8 @@ export interface PlayerSeat {
   ready?: boolean;
   connected?: boolean;
   team?: 'A' | 'B';
+  avatarUrl?: string;
+  careerStats?: PlayerCareerStats;
   pawns: PawnState[];
   finishedRank: number | null; // 1..4
   captures: number;
@@ -81,6 +90,7 @@ export interface LudoGameState {
   phase: TurnPhase;
   diceValue: number | null;
   lastRollId: number;
+  lastRollColor?: PlayerColor;
   consecutiveSixes: number;
   movablePawnIds: number[];
   winners: PlayerColor[];
@@ -321,6 +331,8 @@ export function createInitialGameState(
     isHost?: boolean;
     ready?: boolean;
     connected?: boolean;
+    avatarUrl?: string;
+    careerStats?: PlayerCareerStats;
   }>,
   stake = 0,
   variant: LudoVariant = 'classic',
@@ -479,6 +491,7 @@ export function applyDiceRoll(state: LudoGameState, dice: number): RollOutcome {
       players: updatedPlayers,
       diceValue: clampedDice,
       lastRollId: state.lastRollId + 1,
+      lastRollColor: current.color,
       consecutiveSixes: 0,
       movablePawnIds: [],
       phase: 'roll',
@@ -505,6 +518,7 @@ export function applyDiceRoll(state: LudoGameState, dice: number): RollOutcome {
       players: updatedPlayers,
       diceValue: clampedDice,
       lastRollId: state.lastRollId + 1,
+      lastRollColor: current.color,
       consecutiveSixes: 0,
       movablePawnIds: [],
       phase: 'roll',
@@ -527,6 +541,7 @@ export function applyDiceRoll(state: LudoGameState, dice: number): RollOutcome {
     players: updatedPlayers,
     diceValue: clampedDice,
     lastRollId: state.lastRollId + 1,
+    lastRollColor: current.color,
     consecutiveSixes: nextSixes,
     movablePawnIds: movable,
     phase: 'move',

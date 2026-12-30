@@ -21,9 +21,20 @@ export interface MatchHistoryItem {
   gemsEarned?: number;
 }
 
+export interface FacebookConnection {
+  fbId: string;
+  name: string;
+  avatarUrl: string | null;
+}
+
 export interface PlayerProfile {
+  playerId: string;
   name: string;
   avatarId: string;
+  avatarUrl?: string | null;
+  customPhotoDataUrl?: string | null;
+  avatarMode?: 'photo' | 'emblem' | 'legend';
+  facebook?: FacebookConnection | null;
   coins: number;
   gems: number;
   rerollTokens: number;
@@ -88,10 +99,22 @@ export function getNextStreakDay(profile: PlayerProfile): number {
   return 1;
 }
 
+function generateLocalPlayerId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `lf_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  }
+  return `lf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function getDefaultProfile(): PlayerProfile {
   return {
+    playerId: generateLocalPlayerId(),
     name: 'Player 1',
     avatarId: 'crown',
+    avatarUrl: null,
+    customPhotoDataUrl: null,
+    avatarMode: 'emblem',
+    facebook: null,
     coins: 500,
     gems: 15,
     rerollTokens: 1,
@@ -171,9 +194,50 @@ export function loadProfile(): PlayerProfile {
     const colorScheme: 'dark' | 'light' =
       parsed.brightThemeV2 ? (parsed.colorScheme === 'dark' ? 'dark' : 'light') : 'light';
 
+    const safePlayerId =
+      typeof parsed.playerId === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(parsed.playerId)
+        ? parsed.playerId
+        : generateLocalPlayerId();
+    const safeFb =
+      parsed.facebook &&
+      typeof parsed.facebook.fbId === 'string' &&
+      /^\d{4,32}$/.test(parsed.facebook.fbId)
+        ? {
+            fbId: parsed.facebook.fbId,
+            name: typeof parsed.facebook.name === 'string' ? parsed.facebook.name.slice(0, 18) : defaults.name,
+            avatarUrl:
+              typeof parsed.facebook.avatarUrl === 'string' &&
+              parsed.facebook.avatarUrl.startsWith('https://')
+                ? parsed.facebook.avatarUrl
+                : null,
+          }
+        : null;
+    const safeAvatarUrl =
+      typeof parsed.avatarUrl === 'string' && parsed.avatarUrl.startsWith('https://')
+        ? parsed.avatarUrl
+        : safeFb?.avatarUrl ?? null;
+    const safeCustomPhoto =
+      typeof parsed.customPhotoDataUrl === 'string' &&
+      /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(parsed.customPhotoDataUrl) &&
+      parsed.customPhotoDataUrl.length <= 160_000
+        ? parsed.customPhotoDataUrl
+        : null;
+
+    const safeAvatarMode: 'photo' | 'emblem' | 'legend' =
+      parsed.avatarMode === 'photo' || parsed.avatarMode === 'emblem' || parsed.avatarMode === 'legend'
+        ? parsed.avatarMode
+        : safeCustomPhoto || safeAvatarUrl
+          ? 'photo'
+          : 'emblem';
+
     return {
+      playerId: safePlayerId,
       name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 18) : defaults.name,
       avatarId: typeof parsed.avatarId === 'string' ? parsed.avatarId : defaults.avatarId,
+      avatarUrl: safeAvatarUrl,
+      customPhotoDataUrl: safeCustomPhoto,
+      avatarMode: safeAvatarMode,
+      facebook: safeFb,
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.round(parsed.coins)) : defaults.coins,
       gems: typeof parsed.gems === 'number' && Number.isFinite(parsed.gems) ? Math.max(0, Math.round(parsed.gems)) : defaults.gems,
       rerollTokens: typeof parsed.rerollTokens === 'number' && Number.isFinite(parsed.rerollTokens) ? Math.max(0, Math.round(parsed.rerollTokens)) : defaults.rerollTokens,
