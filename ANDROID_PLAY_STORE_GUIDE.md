@@ -49,3 +49,31 @@ VITE_ADMOB_INTERSTITIAL_ID="ca-app-pub-XXXXXXXXXXXXXXXX/3333333333"
    - Complete **App content** (Privacy policy, **Contains ads = Yes**, Target audience, and Data safety).
    - Provide your launcher icon (`512x512` PNG), feature graphic (`1024x500`), and phone screenshots.
    - Publish to **Production** once closed testing passes Google's review.
+
+## 5. Alternative: Build `.aab` in the Cloud with GitHub Actions (No Android Studio Needed)
+
+This repo includes `.github/workflows/build-aab.yml`. Every push to `main` (or manual run under **Actions → Build Android AAB (Play Store) → Run workflow**) builds `app-release.aab` and uploads it as a downloadable artifact.
+
+### Optional GitHub Secrets (`Settings → Secrets and variables → Actions`)
+
+| Secret | Purpose |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded upload `.jks` keystore (required for a **signed** `.aab`) |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Key alias inside the keystore |
+| `ANDROID_KEY_PASSWORD` | Key password |
+| `VITE_ADMOB_APP_ID` | Live Google AdMob App ID (`ca-app-pub-...~...`) |
+| `VITE_ADMOB_REWARDED_ID` | Live Rewarded Ad Unit ID |
+| `VITE_ADMOB_BANNER_ID` | Live Banner Ad Unit ID |
+| `VITE_ADMOB_INTERSTITIAL_ID` | Live Interstitial Ad Unit ID |
+| `CAPACITOR_SERVER_URL` | Live HTTPS server URL (required for online rooms & Facebook Login) |
+
+Without the 4 `ANDROID_KEYSTORE_*` secrets, the workflow still runs and produces an **unsigned** test `.aab`. Generate a keystore once with:
+
+```bash
+keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+base64 -w 0 upload-keystore.jks
+```
+
+Keep `upload-keystore.jks` and its passwords backed up safely outside Git.
+
