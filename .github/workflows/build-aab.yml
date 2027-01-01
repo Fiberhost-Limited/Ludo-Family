@@ -30,6 +30,7 @@ jobs:
   build-aab:
     name: Build Google Play App Bundle (.aab)
     runs-on: ubuntu-latest
+    environment: android-release
     timeout-minutes: 25
 
     steps:
@@ -40,7 +41,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -198,10 +198,10 @@ jobs:
       - name: Check signing secrets
         id: signing
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEY_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -214,7 +214,7 @@ jobs:
       - name: Decode upload keystore
         if: steps.signing.outputs.enabled == 'true'
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
         run: |
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
           chmod 600 "$RUNNER_TEMP/upload-keystore.jks"
@@ -223,9 +223,9 @@ jobs:
         working-directory: android
         env:
           SIGNING_ENABLED: ${{ steps.signing.outputs.enabled }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEY_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           if [ "$SIGNING_ENABLED" = "true" ]; then
@@ -261,7 +261,7 @@ jobs:
             if [ "$SIGNING_ENABLED" = "true" ]; then
               echo "- **Signing:** Signed (ready to upload to Google Play Console)"
             else
-              echo "- **Signing:** Unsigned (add the 4 \`ANDROID_KEYSTORE_*\` secrets in GitHub Settings → Secrets to generate a Play Store–ready signed \`.aab\`)"
+              echo "- **Signing:** Unsigned (add keystore secrets in GitHub Settings → Secrets or Environment secrets to sign for Play Store)"
             fi
             if [ -n "$HAS_LIVE_ADMOB" ]; then
               echo "- **AdMob:** Live AdMob IDs injected"
