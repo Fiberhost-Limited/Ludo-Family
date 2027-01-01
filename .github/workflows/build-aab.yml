@@ -55,7 +55,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null 2>&1 || true
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -79,10 +79,10 @@ jobs:
       - name: Install Capacitor Android & AdMob plugins
         run: |
           npm install --no-save --legacy-peer-deps \
-            @capacitor/core@7 \
-            @capacitor/cli@7 \
-            @capacitor/android@7 \
-            @capacitor-community/admob@7
+            @capacitor/core@8 \
+            @capacitor/cli@8 \
+            @capacitor/android@8 \
+            @capacitor-community/admob@8
 
       - name: Configure Capacitor runtime config
         env:
@@ -200,7 +200,22 @@ jobs:
             gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
             fs.writeFileSync(gradlePath, gradle);
 
-            console.log(`Configured Android build: versionName=${versionName}, versionCode=${versionCode}`);
+            // Ensure targetSdkVersion & compileSdkVersion are at least API 36 for Google Play
+            const varsPath = "android/variables.gradle";
+            if (fs.existsSync(varsPath)) {
+              let vars = fs.readFileSync(varsPath, "utf8");
+              vars = vars.replace(/compileSdkVersion\s*=\s*\d+/, (m) => {
+                const n = Number(m.match(/\d+/)[0]);
+                return `compileSdkVersion = ${Math.max(n, 36)}`;
+              });
+              vars = vars.replace(/targetSdkVersion\s*=\s*\d+/, (m) => {
+                const n = Number(m.match(/\d+/)[0]);
+                return `targetSdkVersion = ${Math.max(n, 36)}`;
+              });
+              fs.writeFileSync(varsPath, vars);
+            }
+
+            console.log(`Configured Android build: versionName=${versionName}, versionCode=${versionCode}, targetSdk>=36`);
           '
 
       - name: Check signing secrets
