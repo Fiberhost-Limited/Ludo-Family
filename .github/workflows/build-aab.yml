@@ -61,7 +61,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install dependencies
-        run: npm ci || npm install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
 
       - name: Build production web bundle
         env:
@@ -73,7 +78,7 @@ jobs:
 
       - name: Install Capacitor Android & AdMob plugins
         run: |
-          npm install --no-save \
+          npm install --no-save --legacy-peer-deps \
             @capacitor/core@7 \
             @capacitor/cli@7 \
             @capacitor/android@7 \
@@ -132,12 +137,14 @@ jobs:
         run: |
           node -e '
             const fs = require("fs");
+
             const escapeXml = (s) =>
               s.replace(/&/g, "&amp;")
                .replace(/</g, "&lt;")
                .replace(/>/g, "&gt;")
                .replace(/"/g, "&quot;")
                .replace(/\x27/g, "&apos;");
+
             const testAppId = "ca-app-pub-3940256099942544~3347511713";
             const rawAppId = (process.env.ADMOB_APP_ID || "").trim() || testAppId;
             if (!/^ca-app-pub-\d{16}~\d{10}$/.test(rawAppId)) {
@@ -192,6 +199,7 @@ jobs:
             gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
             gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
             fs.writeFileSync(gradlePath, gradle);
+
             console.log(`Configured Android build: versionName=${versionName}, versionCode=${versionCode}`);
           '
 
