@@ -70,6 +70,7 @@ interface InlineDiceBubbleProps {
   accentColor: string;
   onRoll: () => void;
   showUndo?: boolean;
+  undoAvailable?: boolean;
   undoCostGems?: number;
   gemsBalance?: number;
   onUndo?: () => void;
@@ -88,6 +89,7 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
   accentColor,
   onRoll,
   showUndo = false,
+  undoAvailable = true,
   undoCostGems = 2,
   gemsBalance = 0,
   onUndo,
@@ -144,6 +146,7 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
   if (!isActive) return null;
 
   const canAffordUndo = gemsBalance >= undoCostGems;
+  const canUndoAction = Boolean(undoAvailable);
 
   return (
     <div
@@ -208,7 +211,7 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
         )}
       </button>
 
-      {/* Compact inline Gem-powered UNDO button (offline matches only) */}
+      {/* Compact inline Gem-powered Undo button (↻ + 💎 2) */}
       {showUndo && onUndo && (
         <button
           type="button"
@@ -218,22 +221,27 @@ const InlineDiceBubble: React.FC<InlineDiceBubbleProps> = ({
               ? `Undo move for ${undoCostGems} gems`
               : `Get gems to undo move (costs ${undoCostGems} gems)`
           }
-          className={`ios-glass flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-white/35 active:scale-95 ${
-            canAffordUndo ? 'border-emerald-300/65' : 'border-amber-300/70'
+          className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 transition active:scale-95 ${
+            canUndoAction ? 'opacity-100 hover:brightness-110' : 'opacity-50'
           }`}
         >
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/20">
-            <Undo2 className="h-3.5 w-3.5" />
-          </span>
-          <span className="text-[8px] font-extrabold leading-none tracking-wide text-white/95">
-            UNDO
-          </span>
           <span
-            className={`inline-flex items-center gap-0.5 font-mono-num text-[9px] leading-none ${
-              canAffordUndo ? 'text-emerald-200' : 'text-amber-200'
+            className={`flex h-9 w-9 items-center justify-center rounded-full border shadow-md backdrop-blur-md ${
+              canUndoAction
+                ? canAffordUndo
+                  ? 'border-white/55 bg-white/22 text-white'
+                  : 'border-amber-300/75 bg-amber-500/25 text-amber-100'
+                : 'border-white/25 bg-black/25 text-white/65'
             }`}
           >
-            <Gem className="h-2.5 w-2.5" />
+            <Undo2 className="h-4 w-4 stroke-[2.5]" />
+          </span>
+          <span
+            className={`inline-flex items-center gap-0.5 font-mono-num text-[10px] font-extrabold leading-none drop-shadow-sm ${
+              canAffordUndo ? 'text-emerald-300' : 'text-amber-200'
+            }`}
+          >
+            <Gem className="h-3 w-3 fill-emerald-400/80 text-emerald-200" />
             {undoCostGems}
             {!canAffordUndo ? '+' : ''}
           </span>
@@ -263,6 +271,7 @@ interface CornerPlayerPodProps {
   autoActive?: boolean;
   onToggleAuto?: () => void;
   showUndo?: boolean;
+  undoAvailable?: boolean;
   undoCostGems?: number;
   gemsBalance?: number;
   onUndo?: () => void;
@@ -290,6 +299,7 @@ export const CornerPlayerPod: React.FC<CornerPlayerPodProps> = ({
   autoActive = false,
   onToggleAuto,
   showUndo = false,
+  undoAvailable = true,
   undoCostGems = 2,
   gemsBalance = 0,
   onUndo,
@@ -455,6 +465,7 @@ export const CornerPlayerPod: React.FC<CornerPlayerPodProps> = ({
             accentColor={pal.light}
             onRoll={onRoll}
             showUndo={showUndo}
+            undoAvailable={undoAvailable}
             undoCostGems={undoCostGems}
             gemsBalance={gemsBalance}
             onUndo={onUndo}

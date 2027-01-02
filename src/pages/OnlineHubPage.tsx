@@ -60,9 +60,12 @@ interface OnlineHubPageProps {
   onCreateRoom: (maxPlayers: number, stake: number, variant: LudoVariant) => void;
   onJoinRoom: (code: string) => void;
   onRefreshRooms: () => void;
+  onOpenRoomsPage?: () => void;
   onToast: (message: string) => void;
   onBack: () => void;
 }
+
+const BUDDIES_PER_PAGE = 25;
 
 const STAKE_TIERS = [
   { stake: 0, label: 'Free', prize: 'Fun', accent: 'from-slate-400/35 to-slate-600/25', ring: 'border-white/30' },
@@ -127,6 +130,7 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
   onCreateRoom,
   onJoinRoom,
   onRefreshRooms,
+  onOpenRoomsPage,
   onToast,
   onBack,
 }) => {
@@ -145,6 +149,7 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
 
   const [addBuddyId, setAddBuddyId] = useState('');
   const [addingBuddy, setAddingBuddy] = useState(false);
+  const [buddiesPage, setBuddiesPage] = useState(1);
   const [chatDraft, setChatDraft] = useState('');
 
   const popupRef = useRef<Window | null>(null);
@@ -370,8 +375,12 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
     }
   };
 
-  const shareInviteUrl = () =>
-    `${window.location.origin}/?add=${encodeURIComponent(profileId)}`;
+  const shareInviteUrl = () => {
+    const origin = window.location.origin.replace('//ais-dev-', '//ais-pre-');
+    return `${origin}/?add=${encodeURIComponent(profileId)}`;
+  };
+  const shareInviteText = () =>
+    `Join me on Ludo Family! Roll the dice in Classic, Quick & 2v2 Team Ludo. Add me (ID: ${profileId}): ${shareInviteUrl()}`;
 
   const handleVariantChange = (next: LudoVariant) => {
     setVariant(next);
@@ -401,9 +410,13 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
   const displayedFriends: FriendEntry[] = friendsTab === 'online' ? onlineFriends : allFriends;
 
   const buddies = socialData?.buddies ?? [];
+  const onlineBuddiesCount = buddies.filter((b) => b.online).length;
+  const totalBuddyPages = Math.max(1, Math.ceil(buddies.length / BUDDIES_PER_PAGE));
+  const safeBuddyPage = Math.min(buddiesPage, totalBuddyPages);
+  const buddyStartIdx = (safeBuddyPage - 1) * BUDDIES_PER_PAGE;
+  const pagedBuddies = buddies.slice(buddyStartIdx, buddyStartIdx + BUDDIES_PER_PAGE);
   const incomingRequests = socialData?.incomingRequests ?? [];
   const outgoingRequests = socialData?.outgoingRequests ?? [];
-  const maxBuddies = socialData?.maxBuddies ?? 25;
   const activePeer = buddies.find((b) => b.profileId === activeChatPeerId) ?? buddies[0] ?? null;
   const activeMessages = activePeer ? chatMessages[activePeer.profileId] ?? [] : [];
 
@@ -415,7 +428,7 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
         className="mb-3 inline-flex min-h-[38px] cursor-pointer items-center gap-2 text-sm font-medium text-[#d6cec0]/85 transition hover:text-white"
       >
         <ArrowLeft className="h-4 w-4" />
-        <span>Back to Home</span>
+        <span>{initialTab === 'online' ? 'Back to Friends Hub' : 'Back to Home'}</span>
       </button>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -425,30 +438,46 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
             <span>{initialTab === 'friends' ? 'Facebook · Google · Guest' : 'Online Multiplayer'}</span>
           </p>
           <h1 className="font-display mt-0.5 text-3xl font-bold text-white">
-            {initialTab === 'friends' ? 'Friends Hub' : 'Online Tables'}
+            {initialTab === 'friends' ? 'Friends Hub' : 'Rooms'}
           </h1>
         </div>
 
-        <div className="inline-flex gap-1 rounded-xl bg-black/30 p-1">
+        {initialTab === 'friends' ? (
           <button
             type="button"
-            onClick={() => setTab('create')}
-            className={`min-h-[36px] cursor-pointer rounded-lg px-4 text-xs font-semibold transition ${
-              tab === 'create' ? 'bg-amber-400 text-[#1a130b]' : 'text-[#d6cec0]/80 hover:text-white'
-            }`}
+            onClick={() => onOpenRoomsPage?.()}
+            className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-b from-amber-300 to-amber-500 px-4 text-xs font-extrabold text-[#261103] shadow-lg ring-1 ring-white/40 transition hover:brightness-105 active:scale-95"
           >
-            Create Room
+            <Globe className="h-4 w-4" />
+            <span>Rooms</span>
+            {openRooms.length > 0 && (
+              <span className="rounded-full bg-[#261103]/20 px-1.5 py-0.5 font-mono-num text-[10px] font-black">
+                {openRooms.length}
+              </span>
+            )}
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('join')}
-            className={`min-h-[36px] cursor-pointer rounded-lg px-4 text-xs font-semibold transition ${
-              tab === 'join' ? 'bg-amber-400 text-[#1a130b]' : 'text-[#d6cec0]/80 hover:text-white'
-            }`}
-          >
-            Join Room
-          </button>
-        </div>
+        ) : (
+          <div className="inline-flex gap-1 rounded-xl bg-black/30 p-1">
+            <button
+              type="button"
+              onClick={() => setTab('create')}
+              className={`min-h-[36px] cursor-pointer rounded-lg px-4 text-xs font-semibold transition ${
+                tab === 'create' ? 'bg-amber-400 text-[#1a130b]' : 'text-[#d6cec0]/80 hover:text-white'
+              }`}
+            >
+              Create Room
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('join')}
+              className={`min-h-[36px] cursor-pointer rounded-lg px-4 text-xs font-semibold transition ${
+                tab === 'join' ? 'bg-amber-400 text-[#1a130b]' : 'text-[#d6cec0]/80 hover:text-white'
+              }`}
+            >
+              Join Room
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ===== FRIENDS 4-SUBTAB SOCIAL HUB ===== */}
@@ -768,16 +797,23 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
               </div>
             )}
 
-            {/* TAB 2: GAME BUDDIES (max 25) */}
+            {/* TAB 2: GAME BUDDIES (unlimited, paginated 25 per page) */}
             {socialTab === 'buddies' && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-medium text-white/80">
                     Game Buddies:{' '}
                     <span className="font-mono-num font-bold text-amber-200">
-                      {buddies.length}/{maxBuddies}
-                    </span>{' '}
-                    max
+                      {buddies.length}
+                    </span>
+                    {onlineBuddiesCount > 0 && (
+                      <>
+                        {' · '}
+                        <span className="font-mono-num font-bold text-emerald-300">
+                          {onlineBuddiesCount} online
+                        </span>
+                      </>
+                    )}
                   </p>
                   <button
                     type="button"
@@ -797,20 +833,22 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
                   </div>
                   <div className="flex items-center gap-2">
                     <a
-                      href={`https://wa.me/?text=${encodeURIComponent(`Play Ludo Family with me! My Player ID: ${profileId} — ${shareInviteUrl()}`)}`}
+                      href={`https://wa.me/?text=${encodeURIComponent(shareInviteText())}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#25D366] text-white shadow transition hover:brightness-110"
                       aria-label="Share on WhatsApp"
+                      title="Share on WhatsApp"
                     >
                       <MessageCircle className="h-4 w-4" />
                     </a>
                     <a
-                      href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareInviteUrl())}`}
+                      href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareInviteUrl())}&quote=${encodeURIComponent(`Join me on Ludo Family! Add my Player ID: ${profileId}`)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#1877F2] text-white shadow transition hover:brightness-110"
                       aria-label="Share on Facebook"
+                      title="Share on Facebook"
                     >
                       <FacebookIcon className="h-4 w-4" />
                     </a>
@@ -848,12 +886,13 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
                   <div className="rounded-2xl bg-black/20 px-4 py-7 text-center">
                     <p className="text-xs font-semibold text-white/90">No Game Buddies added yet.</p>
                     <p className="mt-1 text-[11px] text-white/65">
-                      Share your Player ID above or paste a friend&apos;s ID to add them (max 25).
+                      Share your Player ID above or paste a friend&apos;s ID to add them.
                     </p>
                   </div>
                 ) : (
+                  <>
                   <div className="divide-y divide-white/10 rounded-2xl bg-black/20 px-3">
-                    {buddies.map((b) => (
+                    {pagedBuddies.map((b) => (
                       <div key={b.profileId} className="flex items-center justify-between gap-2 py-3">
                         <div className="flex min-w-0 items-center gap-2.5">
                           <div className="relative h-10 w-10 shrink-0">
@@ -921,6 +960,32 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
                       </div>
                     ))}
                   </div>
+                  {totalBuddyPages > 1 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-black/20 px-3 py-2 text-xs text-white/80">
+                      <span className="font-mono-num text-[11px] text-white/70">
+                        Showing {buddyStartIdx + 1}–{Math.min(buddyStartIdx + BUDDIES_PER_PAGE, buddies.length)} of {buddies.length} · Page {safeBuddyPage}/{totalBuddyPages}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeBuddyPage <= 1}
+                          onClick={() => setBuddiesPage((p) => Math.max(1, p - 1))}
+                          className="min-h-[32px] cursor-pointer rounded-xl bg-white/12 px-3 text-[11px] font-bold text-white transition hover:bg-white/22 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeBuddyPage >= totalBuddyPages}
+                          onClick={() => setBuddiesPage((p) => Math.min(totalBuddyPages, p + 1))}
+                          className="min-h-[32px] cursor-pointer rounded-xl bg-amber-400 px-3 text-[11px] font-bold text-[#1a130b] transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  </>
                 )}
               </div>
             )}
@@ -1116,13 +1181,15 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
         </section>
       )}
 
+      {/* ===== HOST A TABLE (TIERED ARENA SELECTOR) & OPEN ROOMS (Dedicated Rooms Page) ===== */}
+      {initialTab === 'online' && (
+      <>
       {wsError && (
         <div className="mt-4 rounded-xl border border-red-400/35 bg-red-500/15 px-4 py-3 text-xs font-medium text-red-100">
           {wsError}
         </div>
       )}
 
-      {/* ===== HOST A TABLE (TIERED ARENA SELECTOR) & OPEN ROOMS ===== */}
       <div className="mt-5 grid gap-5 lg:grid-cols-12">
         <div className="panel-glass rounded-3xl border border-white/14 p-5 sm:p-6 lg:col-span-6">
           {tab === 'create' ? (
@@ -1350,6 +1417,8 @@ export const OnlineHubPage: React.FC<OnlineHubPageProps> = ({
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

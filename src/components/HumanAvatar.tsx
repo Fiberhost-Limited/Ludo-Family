@@ -11,33 +11,78 @@ import avatarLegendRetro from '../assets/images/avatar_legend_retro_179865066882
 import avatarCricketerSpinner from '../assets/images/avatar_cricketer_spinner_1798650669227.jpg';
 import avatarActorGlasses from '../assets/images/avatar_actor_glasses_1798650669723.jpg';
 import avatarCricketerCap from '../assets/images/avatar_cricketer_cap_1798650668800.jpg';
+import avatarArtAnimePrincess from '../assets/images/avatar_art_anime_princess_1798880549431.jpg';
+import avatarArtCyberCat from '../assets/images/avatar_art_cyber_cat_1798880549530.jpg';
+import avatarArtWatercolorOwl from '../assets/images/avatar_art_watercolor_owl_1798880551621.jpg';
+import avatarArtComicTiger from '../assets/images/avatar_art_comic_tiger_1798880549428.jpg';
+import avatarArtChibiWizard from '../assets/images/avatar_art_chibi_wizard_1798880550086.jpg';
+import { SHOP_AVATAR_PRESETS, type AvatarAnimation } from '../services/avatarCatalog';
+
+export type { AvatarAnimation };
 
 export interface HumanPreset {
   id: string;
   label: string;
   role: string;
   src: string;
+  category?: 'legend' | 'art' | 'animated';
+  animation?: AvatarAnimation;
+  priceCoins?: number;
+  priceGems?: number;
+  isDefaultUnlocked?: boolean;
 }
 
 /**
- * Original fictional South Asian actor- and cricketer-inspired portraits.
- * All portraits are original AI-generated artwork (no real celebrity likeness,
- * logos, or team flags) so they remain safe for Google Play Store & AdMob.
+ * Original fictional actor/cricketer portraits, stylized cartoon/art avatars,
+ * animated shop portraits, and original vector character avatars.
+ * All artwork is original (no real celebrity likeness, copyrighted characters,
+ * logos, or team flags) safe for Play Store & AdMob.
  */
-export const HUMAN_AVATAR_PRESETS: HumanPreset[] = [
-  { id: 'cricketer_bd', label: 'Stadium Captain', role: 'Cricket Star', src: avatarCricketerBd },
-  { id: 'cricketer_in', label: 'Pace Ace', role: 'Cricket Star', src: avatarCricketerIn },
-  { id: 'actor_star', label: 'Silver Screen Icon', role: 'Cinema Star', src: avatarActorStar },
-  { id: 'actress_cinema', label: 'Royal Premiere', role: 'Cinema Star', src: avatarActressCinema },
-  { id: 'legend_elder', label: 'Stage Maestro', role: 'Classic Legend', src: avatarLegendElder },
-  { id: 'cricketer_woman', label: 'All-Rounder Pro', role: 'Cricket Star', src: avatarCricketerWoman },
-  { id: 'actor_young', label: 'Evening Hero', role: 'Cinema Star', src: avatarActorYoung },
-  { id: 'actress_classic', label: 'Golden Era Star', role: 'Classic Legend', src: avatarActressClassic },
-  { id: 'legend_retro', label: 'Retro Aviator', role: 'Action Legend', src: avatarLegendRetro },
-  { id: 'cricketer_spinner', label: 'Spin Wizard', role: 'Cricket Star', src: avatarCricketerSpinner },
-  { id: 'actor_glasses', label: 'Stage Icon', role: 'Classic Legend', src: avatarActorGlasses },
-  { id: 'cricketer_cap', label: 'Keeper Pro', role: 'Cricket Star', src: avatarCricketerCap },
+const CORE_AVATAR_PRESETS: HumanPreset[] = [
+  { id: 'cricketer_bd', label: 'Stadium Captain', role: 'Cricket Star', src: avatarCricketerBd, category: 'legend', isDefaultUnlocked: true },
+  { id: 'cricketer_in', label: 'Pace Ace', role: 'Cricket Star', src: avatarCricketerIn, category: 'legend', isDefaultUnlocked: true },
+  { id: 'actor_star', label: 'Silver Screen Icon', role: 'Cinema Star', src: avatarActorStar, category: 'legend', isDefaultUnlocked: true },
+  { id: 'actress_cinema', label: 'Royal Premiere', role: 'Cinema Star', src: avatarActressCinema, category: 'legend', isDefaultUnlocked: true },
+  { id: 'legend_elder', label: 'Stage Maestro', role: 'Classic Legend', src: avatarLegendElder, category: 'legend', isDefaultUnlocked: true },
+  { id: 'cricketer_woman', label: 'All-Rounder Pro', role: 'Cricket Star', src: avatarCricketerWoman, category: 'legend', isDefaultUnlocked: true },
+  { id: 'actor_young', label: 'Evening Hero', role: 'Cinema Star', src: avatarActorYoung, category: 'legend', isDefaultUnlocked: true },
+  { id: 'actress_classic', label: 'Golden Era Star', role: 'Classic Legend', src: avatarActressClassic, category: 'legend', isDefaultUnlocked: true },
+  { id: 'legend_retro', label: 'Retro Aviator', role: 'Action Legend', src: avatarLegendRetro, category: 'legend', isDefaultUnlocked: true },
+  { id: 'cricketer_spinner', label: 'Spin Wizard', role: 'Cricket Star', src: avatarCricketerSpinner, category: 'legend', isDefaultUnlocked: true },
+  { id: 'actor_glasses', label: 'Stage Icon', role: 'Classic Legend', src: avatarActorGlasses, category: 'legend', isDefaultUnlocked: true },
+  { id: 'cricketer_cap', label: 'Keeper Pro', role: 'Cricket Star', src: avatarCricketerCap, category: 'legend', isDefaultUnlocked: true },
+  { id: 'art_anime_princess', label: 'Starlight Gamer', role: 'Anime Art', src: avatarArtAnimePrincess, category: 'art', isDefaultUnlocked: true },
+  { id: 'art_cyber_cat', label: 'Cool Whiskers', role: '3D Cartoon', src: avatarArtCyberCat, category: 'art', isDefaultUnlocked: true },
+  { id: 'art_watercolor_owl', label: 'Royal Owl', role: 'Watercolor Art', src: avatarArtWatercolorOwl, category: 'art', isDefaultUnlocked: true },
+  { id: 'art_comic_tiger', label: 'Sky Tiger', role: 'Comic Pop-Art', src: avatarArtComicTiger, category: 'art', isDefaultUnlocked: true },
+  { id: 'art_chibi_wizard', label: 'Dice Wizard', role: 'Clay Chibi', src: avatarArtChibiWizard, category: 'art', isDefaultUnlocked: true },
 ];
+
+export const HUMAN_AVATAR_PRESETS: HumanPreset[] = [
+  ...CORE_AVATAR_PRESETS,
+  ...SHOP_AVATAR_PRESETS,
+];
+
+export const DEFAULT_UNLOCKED_AVATARS: string[] = HUMAN_AVATAR_PRESETS
+  .filter((p) => p.isDefaultUnlocked)
+  .map((p) => p.id);
+
+export function getAvatarFrameClass(animation?: AvatarAnimation): string {
+  switch (animation) {
+    case 'rainbow':
+      return 'avatar-frame-rainbow';
+    case 'gold':
+      return 'avatar-frame-gold';
+    case 'neon':
+      return 'avatar-frame-neon';
+    case 'sparkle':
+      return 'avatar-frame-sparkle';
+    case 'float':
+      return 'avatar-frame-rainbow avatar-anim-float';
+    default:
+      return '';
+  }
+}
 
 export function getHumanPresetById(id: string): HumanPreset | null {
   return HUMAN_AVATAR_PRESETS.find((p) => p.id === id) ?? null;

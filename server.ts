@@ -23,12 +23,16 @@ import type {
   BuddyRequestEntry,
   BuddySummary,
   ClientMessage,
+  ClubDetailResponse,
+  ClubLiveGame,
   ClubsApiResponse,
   ClubSummary,
   FriendEntry,
   FriendsApiResponse,
   PublicRoomSummary,
+  RoomChatMessage,
   RoomEmote,
+  RoomInspectResponse,
   RoomSnapshot,
   ServerMessage,
   SocialOverviewResponse,
@@ -63,29 +67,95 @@ import {
 import {
   ALLOWED_CLUB_CATEGORIES,
   ALLOWED_CLUB_REGIONS,
-  MAX_BUDDIES_PER_PLAYER,
   appendChatMessage,
+  appendClubChat,
   areBuddies,
   createBuddyRequest,
   createClub,
+  createClubEvent,
   getBuddyIds,
   getBuddyRequestsFor,
   getChatHistory,
   getClubById,
+  getClubInvitesForProfile,
   getRecentClubIds,
+  invitePlayerToClub,
+  isClubMember,
   listClubs,
   loadSocialFromDisk,
   recordClubVisit,
   removeBuddy,
+  requestJoinClub,
   respondBuddyRequest,
+  respondClubInvite,
+  respondClubJoinRequest,
   sanitizeClubText,
+  setClubMusicState,
+  toggleClubEventRsvp,
   toggleFollowClub,
   type ClubCategory,
+  type StoredClub,
 } from './server/socialStore.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
 const BOT_NAMES = ['Arya', 'Kabir', 'Mei', 'Leo', 'Zara', 'Niko'];
-const ALLOWED_EMOTES = new Set(['Nice!', 'Lucky 6!', 'Watch out!', 'Good game!', 'Hurry!', 'Oh no!']);
+const ALLOWED_EMOTES = new Set([
+  // Classic quick phrases
+  "Please don't kill",
+  'Play Fast',
+  'I will eat you',
+  'You are good',
+  'Well played',
+  'Today is your day',
+  'Hehehe',
+  'Unlucky',
+  'Thanks',
+  'Yeah',
+  'Sorry!',
+  'Good game',
+  'Oops',
+  'Today is my day',
+  'All the best',
+  'Hi',
+  'Hello',
+  'Nice Move',
+  // Playful quick phrases
+  'Nice!',
+  'Lucky 6!',
+  'Watch out!',
+  'Hurry!',
+  'Oh no!',
+  'Boom!',
+  'GG!',
+  'So close!',
+  'No way!',
+  'Run!',
+  'Safe!',
+  'My turn!',
+  'Oopsie!',
+  'Winner!',
+  'Rematch?',
+  'Respect!',
+  'Haha!',
+  "Let's go!",
+  // Reaction emojis
+  '😱',
+  '😂',
+  '😍',
+  '😭',
+  '😡',
+  '👊',
+  '😎',
+  '😄',
+  '🔥',
+  '👑',
+  '🎉',
+  '🍀',
+  '🥶',
+  '🤔',
+  '👏',
+  '💔',
+]);
 const ALLOWED_STAKES = new Set([0, 100, 250, 500]);
 const ALLOWED_VARIANTS = new Set<LudoVariant>(['classic', 'quick', 'master', 'team']);
 const ROOM_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -202,6 +272,13 @@ function send(ws: WebSocket | undefined, msg: ServerMessage) {
   }
 }
 
+function countSpectators(room: RoomRecord): number {
+  return Math.max(
+    0,
+    room.sockets.size - room.game.players.filter((p) => !p.isBot && p.connected).length,
+  );
+}
+
 function buildSnapshot(room: RoomRecord, viewerPlayerId: string | null): RoomSnapshot {
   const viewer = viewerPlayerId
     ? room.game.players.find((p) => p.id === viewerPlayerId) ?? null
@@ -214,6 +291,7 @@ function buildSnapshot(room: RoomRecord, viewerPlayerId: string | null): RoomSna
     hostPlayerId: room.hostPlayerId,
     yourPlayerId: viewerPlayerId,
     yourColor: viewer ? viewer.color : null,
+    spectatorCount: countSpectators(room),
     game: room.game,
     lastEmote: room.lastEmote,
   };
@@ -862,7 +940,6 @@ async function startServer() {
         buddies: [],
         incomingRequests: [],
         outgoingRequests: [],
-        maxBuddies: MAX_BUDDIES_PER_PLAYER,
       };
       res.json(empty);
       return;
@@ -906,7 +983,6 @@ async function startServer() {
       buddies,
       incomingRequests: incoming.map((r) => mapReq(r, r.fromProfileId)),
       outgoingRequests: outgoing.map((r) => mapReq(r, r.toProfileId)),
-      maxBuddies: MAX_BUDDIES_PER_PLAYER,
     };
     res.json(payload);
   });
@@ -997,8 +1073,10 @@ async function startServer() {
     const recentRank = new Map<string, number>();
     recentIds.forEach((id, i) => recentRank.set(id, i));
 
-    const summaries: ClubSummary[] = allStored.map((c) => {
-      const onlineCount = c.followers.filter((fid) => getOnlineStatusForProfile(fid, null).online).length;
+    const buildClubSummary = (c: StoredClub): ClubSummary => {
+      const onlineCount = c.members.filter((mid) => getOnlineStatusForProfile(mid, null).online).length;
+      const isOwner = Boolean(profileId && c.ownerProfileId === profileId);
+      const isMember = Boolean(profileId && isClubMember(c, profileId));
       return {
         id: c.id,
         name: c.name,
@@ -1007,13 +1085,24 @@ async function startServer() {
         ownerProfileId: c.ownerProfileId,
         ownerName: c.ownerName,
         followerCount: c.followers.length,
+        memberCount: c.members.length,
         onlineCount,
         isFollowing: Boolean(profileId && c.followers.includes(profileId)),
+        isMember,
+        isOwner,
+        hasPendingRequest: Boolean(profileId && c.pendingRequests.some((r) => r.profileId === profileId)),
+        hasPendingInvite: Boolean(profileId && c.invites.some((i) => i.profileId === profileId)),
+        pendingRequestCount: isOwner ? c.pendingRequests.length : 0,
+        eventCount: c.events.length,
+        musicPlaying: Boolean(c.musicPlaying),
+        musicTrackId: c.musicTrackId,
         accentHue: c.accentHue,
         level: c.level,
         createdAt: c.createdAt,
       };
-    });
+    };
+
+    const summaries: ClubSummary[] = allStored.map(buildClubSummary);
 
     let filtered = summaries;
     if (region && region !== 'Global' && ALLOWED_CLUB_REGIONS.has(region)) {
@@ -1066,6 +1155,7 @@ async function startServer() {
 
     const payload: ClubsApiResponse = {
       clubs: filtered.slice(0, 40),
+      myInvites: profileId ? getClubInvitesForProfile(profileId) : [],
       topOwners,
     };
     res.json(payload);
@@ -1129,6 +1219,263 @@ async function startServer() {
     }
     recordClubVisit(profileId, clubId);
     res.json({ ok: true });
+  });
+
+  app.get('/api/clubs/:id', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const profileId = sanitizeProfileId(req.query['profileId']);
+    const club = getClubById(clubId);
+    if (!club) {
+      res.status(404).json({ error: 'Club not found.' });
+      return;
+    }
+    const isOwner = Boolean(profileId && club.ownerProfileId === profileId);
+    const isMember = Boolean(profileId && isClubMember(club, profileId));
+    const liveGames: ClubLiveGame[] = [];
+    for (const room of rooms.values()) {
+      if (room.game.status === 'playing' || room.game.status === 'waiting') {
+        const host = room.game.players.find((p) => p.id === room.hostPlayerId);
+        liveGames.push({
+          code: room.code,
+          hostName: host?.name ?? 'Player',
+          playerCount: room.game.players.length,
+          maxPlayers: room.maxPlayers,
+          stake: room.stake,
+          variant: room.variant,
+          status: room.game.status,
+          turnNumber: room.game.turnNumber,
+          spectatorCount: countSpectators(room),
+          createdAt: room.createdAt,
+        });
+      }
+    }
+    liveGames.sort((a, b) => (a.status === 'playing' ? -1 : 1) - (b.status === 'playing' ? -1 : 1) || b.createdAt - a.createdAt);
+
+    const myInv = profileId ? club.invites.find((i) => i.profileId === profileId) : null;
+    const summary: ClubSummary = {
+      id: club.id,
+      name: club.name,
+      region: club.region,
+      category: club.category,
+      ownerProfileId: club.ownerProfileId,
+      ownerName: club.ownerName,
+      followerCount: club.followers.length,
+      memberCount: club.members.length,
+      onlineCount: club.members.filter((mid) => getOnlineStatusForProfile(mid, null).online).length,
+      isFollowing: Boolean(profileId && club.followers.includes(profileId)),
+      isMember,
+      isOwner,
+      hasPendingRequest: Boolean(profileId && club.pendingRequests.some((r) => r.profileId === profileId)),
+      hasPendingInvite: Boolean(myInv),
+      pendingRequestCount: isOwner ? club.pendingRequests.length : 0,
+      eventCount: club.events.length,
+      musicPlaying: Boolean(club.musicPlaying),
+      musicTrackId: club.musicTrackId,
+      accentHue: club.accentHue,
+      level: club.level,
+      createdAt: club.createdAt,
+    };
+
+    const members = club.members.map((mid) => {
+      const prof = getProfileById(mid);
+      const isHost = mid === club.ownerProfileId;
+      return {
+        profileId: mid,
+        name: prof?.name ?? (isHost ? club.ownerName : 'Club Member'),
+        avatarUrl: prof?.avatarUrl ?? null,
+        role: (isHost ? 'owner' : 'member') as 'owner' | 'member',
+        online: getOnlineStatusForProfile(mid, null).online,
+      };
+    });
+
+    const detail: ClubDetailResponse = {
+      club: summary,
+      members,
+      pendingRequests: isOwner ? club.pendingRequests : [],
+      myInvite: myInv
+        ? { ...myInv, clubId: club.id, clubName: club.name }
+        : null,
+      chat: club.chat,
+      events: club.events.map((e) => ({
+        id: e.id,
+        title: e.title,
+        mode: e.mode,
+        stake: e.stake,
+        startTime: e.startTime,
+        description: e.description,
+        createdBy: e.createdBy,
+        attendeeCount: e.attendees.length,
+        isAttending: Boolean(profileId && e.attendees.includes(profileId)),
+        createdAt: e.createdAt,
+      })),
+      liveGames: liveGames.slice(0, 16),
+      musicTrackId: club.musicTrackId,
+      musicPlaying: Boolean(club.musicPlaying),
+    };
+    res.json(detail);
+  });
+
+  app.post('/api/clubs/:id/join-request', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as { profileId?: unknown; name?: unknown };
+    const profileId = sanitizeProfileId(body?.profileId);
+    const stored = profileId ? getProfileById(profileId) : null;
+    const playerName = sanitizeDisplayName(body?.name || stored?.name || 'Player');
+    const result = requestJoinClub(clubId, profileId, playerName);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/clubs/:id/join-requests/:requestId/respond', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const requestId = typeof req.params['requestId'] === 'string' ? req.params['requestId'].trim() : '';
+    const body = req.body as { profileId?: unknown; action?: unknown };
+    const actorId = sanitizeProfileId(body?.profileId);
+    const action = body?.action === 'reject' ? 'reject' : 'accept';
+    const result = respondClubJoinRequest(clubId, actorId, requestId, action);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, memberName: result.memberName });
+  });
+
+  app.post('/api/clubs/:id/invite', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as { profileId?: unknown; targetProfileId?: unknown; fromName?: unknown };
+    const actorId = sanitizeProfileId(body?.profileId);
+    const targetId = sanitizeProfileId(body?.targetProfileId);
+    const targetProf = targetId ? getProfileById(targetId) : null;
+    const actorProf = actorId ? getProfileById(actorId) : null;
+    const result = invitePlayerToClub(
+      clubId,
+      actorId,
+      targetId,
+      targetProf?.name ?? `Player ${targetId.slice(-4)}`,
+      sanitizeDisplayName(body?.fromName || actorProf?.name || 'Host'),
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, invite: result.invite });
+  });
+
+  app.post('/api/clubs/:id/invites/:inviteId/respond', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const inviteId = typeof req.params['inviteId'] === 'string' ? req.params['inviteId'].trim() : '';
+    const body = req.body as { profileId?: unknown; action?: unknown };
+    const actorId = sanitizeProfileId(body?.profileId);
+    const action = body?.action === 'decline' ? 'decline' : 'accept';
+    const result = respondClubInvite(clubId, actorId, inviteId, action);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/clubs/:id/chat', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as { profileId?: unknown; name?: unknown; text?: unknown; emojiBundle?: unknown };
+    const senderId = sanitizeProfileId(body?.profileId);
+    const stored = senderId ? getProfileById(senderId) : null;
+    const result = appendClubChat(
+      clubId,
+      senderId,
+      sanitizeDisplayName(body?.name || stored?.name || 'Player'),
+      typeof body?.text === 'string' ? body.text : '',
+      body?.emojiBundle,
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, message: result.message });
+  });
+
+  app.post('/api/clubs/:id/events', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as {
+      profileId?: unknown;
+      name?: unknown;
+      title?: unknown;
+      mode?: unknown;
+      stake?: unknown;
+      startTime?: unknown;
+      description?: unknown;
+    };
+    const actorId = sanitizeProfileId(body?.profileId);
+    const stored = actorId ? getProfileById(actorId) : null;
+    const result = createClubEvent(clubId, actorId, {
+      title: typeof body?.title === 'string' ? body.title : '',
+      mode: typeof body?.mode === 'string' ? body.mode : 'classic',
+      stake: Number(body?.stake) || 0,
+      startTime: typeof body?.startTime === 'string' ? body.startTime : '',
+      description: typeof body?.description === 'string' ? body.description : '',
+      createdBy: sanitizeDisplayName(body?.name || stored?.name || 'Host'),
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, event: result.event });
+  });
+
+  app.post('/api/clubs/:id/events/:eventId/rsvp', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const eventId = typeof req.params['eventId'] === 'string' ? req.params['eventId'].trim() : '';
+    const body = req.body as { profileId?: unknown };
+    const profileId = sanitizeProfileId(body?.profileId);
+    const result = toggleClubEventRsvp(clubId, profileId, eventId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      attendeeCount: result.event.attendees.length,
+      isAttending: result.event.attendees.includes(profileId),
+    });
+  });
+
+  app.post('/api/clubs/:id/music', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as { profileId?: unknown; trackId?: unknown; playing?: unknown };
+    const profileId = sanitizeProfileId(body?.profileId);
+    const result = setClubMusicState(
+      clubId,
+      profileId,
+      typeof body?.trackId === 'string' ? body.trackId : 'lofi_breeze',
+      Boolean(body?.playing),
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/rooms/:code/inspect', (req, res) => {
+    const code = typeof req.params['code'] === 'string' ? req.params['code'].toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) : '';
+    const room = rooms.get(code);
+    if (!room) {
+      res.status(404).json({ error: 'Room is no longer active.' });
+      return;
+    }
+    const payload: RoomInspectResponse = {
+      code: room.code,
+      maxPlayers: room.maxPlayers,
+      stake: room.stake,
+      variant: room.variant,
+      status: room.game.status,
+      spectatorCount: countSpectators(room),
+      game: room.game,
+    };
+    res.json(payload);
   });
 
   app.get('/api/rooms', (_req, res) => {
@@ -1518,6 +1865,27 @@ async function startServer() {
           return;
         }
 
+        case 'room:chat': {
+          const room = client.roomCode ? rooms.get(client.roomCode) : null;
+          if (!room) return;
+          const sender = room.game.players.find((p) => p.id === client.playerId);
+          if (!sender || typeof msg.text !== 'string') return;
+          const text = msg.text.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 160);
+          if (!text) return;
+
+          const chatMessage: RoomChatMessage = {
+            id: crypto.randomUUID(),
+            color: sender.color,
+            playerName: sender.name,
+            text,
+            timestamp: Date.now(),
+          };
+          for (const wsTarget of room.sockets.values()) {
+            send(wsTarget, { type: 'room:chat', message: chatMessage });
+          }
+          return;
+        }
+
         case 'chat:send': {
           if (!client.profileId) return;
           const toId = sanitizeProfileId(msg.toProfileId);
@@ -1617,10 +1985,42 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
-      app.get(/.*/, (_req, res) => {
-        res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexPath = path.join(distDir, 'index.html');
+    if (fs.existsSync(distDir) && fs.existsSync(distIndexPath)) {
+      const baseHtml = fs.readFileSync(distIndexPath, 'utf8');
+      const escapeAttr = (value: string) =>
+        value
+          .replace(/&/g, '&amp;')
+          .replace(/"/g, '&quot;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      const injectSeoMeta = (rawHtml: string, req: express.Request): string => {
+        const configuredOrigin = (process.env['APP_URL'] || '').trim().replace(/\/+$/, '');
+        const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+        const safeHost = /^[a-zA-Z0-9.-]+(?::\d+)?$/.test(rawHost) ? rawHost : '';
+        const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+        const safeProto = rawProto === 'http' ? 'http' : 'https';
+        const origin = /^https?:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(configuredOrigin)
+          ? configuredOrigin
+          : safeHost
+            ? `${safeProto}://${safeHost}`
+            : '';
+        if (!origin) return rawHtml;
+        const safeOrigin = escapeAttr(origin);
+        const ogImageUrl = escapeAttr(`${origin}/og-image.jpg`);
+        return rawHtml
+          .replace(
+            '<!-- DYNAMIC_SEO_URLS -->',
+            `<link rel="canonical" href="${safeOrigin}/" />\n    <meta property="og:url" content="${safeOrigin}/" />`,
+          )
+          .replaceAll('content="/og-image.jpg"', `content="${ogImageUrl}"`)
+          .replace('"image": "/og-image.jpg"', `"image": "${origin}/og-image.jpg"`);
+      };
+
+      app.use(express.static(distDir, { index: false }));
+      app.get(/.*/, (req, res) => {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(injectSeoMeta(baseHtml, req));
       });
     }
   }

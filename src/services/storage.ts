@@ -1,5 +1,6 @@
-import type { BoardThemeId } from './themes';
+import { DEFAULT_UNLOCKED_THEMES, type BoardThemeId } from './themes';
 import type { DiceSkinId } from './diceSkins';
+import { DEFAULT_UNLOCKED_AVATARS } from '../components/HumanAvatar';
 import type { BotDifficulty, GameMode, LudoGameState, LudoVariant } from '../shared/ludoEngine';
 
 export interface SavedOfflineMatch {
@@ -51,6 +52,7 @@ export interface PlayerProfile {
   activeTheme: BoardThemeId;
   unlockedDiceSkins: DiceSkinId[];
   activeDiceSkin: DiceSkinId;
+  unlockedAvatars: string[];
   soundEnabled: boolean;
   musicEnabled: boolean;
   hapticsEnabled: boolean;
@@ -126,13 +128,14 @@ export function getDefaultProfile(): PlayerProfile {
     facebook: null,
     google: null,
     authProvider: 'guest',
-    coins: 500,
-    gems: 15,
+    coins: 5000,
+    gems: 50,
     rerollTokens: 1,
-    unlockedThemes: ['classic'],
+    unlockedThemes: [...DEFAULT_UNLOCKED_THEMES],
     activeTheme: 'classic',
     unlockedDiceSkins: ['ivory'],
     activeDiceSkin: 'ivory',
+    unlockedAvatars: [...DEFAULT_UNLOCKED_AVATARS],
     soundEnabled: true,
     musicEnabled: false,
     hapticsEnabled: true,
@@ -183,7 +186,12 @@ export function loadProfile(): PlayerProfile {
           };
 
     const unlockedThemes = Array.isArray(parsed.unlockedThemes)
-      ? Array.from(new Set<BoardThemeId>(['classic', ...(parsed.unlockedThemes as BoardThemeId[])]))
+      ? Array.from(
+          new Set<BoardThemeId>([
+            ...DEFAULT_UNLOCKED_THEMES,
+            ...(parsed.unlockedThemes as BoardThemeId[]),
+          ]),
+        )
       : defaults.unlockedThemes;
     const activeTheme = unlockedThemes.includes(parsed.activeTheme as BoardThemeId)
       ? (parsed.activeTheme as BoardThemeId)
@@ -195,6 +203,15 @@ export function loadProfile(): PlayerProfile {
     const activeDiceSkin = unlockedDiceSkins.includes(parsed.activeDiceSkin as DiceSkinId)
       ? (parsed.activeDiceSkin as DiceSkinId)
       : 'ivory';
+
+    const unlockedAvatars = Array.isArray(parsed.unlockedAvatars)
+      ? Array.from(
+          new Set<string>([
+            ...DEFAULT_UNLOCKED_AVATARS,
+            ...parsed.unlockedAvatars.filter((id): id is string => typeof id === 'string'),
+          ]),
+        )
+      : defaults.unlockedAvatars;
 
     const aiDifficulty: BotDifficulty =
       parsed.aiDifficulty === 'easy' || parsed.aiDifficulty === 'normal' || parsed.aiDifficulty === 'smart'
@@ -287,6 +304,7 @@ export function loadProfile(): PlayerProfile {
       activeTheme,
       unlockedDiceSkins,
       activeDiceSkin,
+      unlockedAvatars,
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : defaults.soundEnabled,
       musicEnabled: typeof parsed.musicEnabled === 'boolean' ? parsed.musicEnabled : defaults.musicEnabled,
       hapticsEnabled: typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : defaults.hapticsEnabled,

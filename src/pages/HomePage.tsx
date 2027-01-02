@@ -260,7 +260,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="relative flex w-full gap-2">
             <button
               type="button"
-              onClick={bonusReady ? onClaimDailyBonus : () => onSelectMode('online')}
+              onClick={bonusReady ? onClaimDailyBonus : () => onSelectMode('friends')}
               className="flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-600 px-4 text-xs font-extrabold text-white shadow-lg ring-1 ring-white/50 transition hover:brightness-105 active:scale-[0.97]"
             >
               {bonusReady ? (
@@ -389,7 +389,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       <section className="relative z-10 grid grid-cols-3 gap-2.5 sm:gap-3.5" aria-label="Multiplayer and local modes">
         <button
           type="button"
-          onClick={() => onSelectMode('friends')}
+          onClick={() => onSelectMode('online')}
           className="ios-glass group flex min-h-[110px] cursor-pointer flex-col items-center justify-center gap-2 rounded-3xl p-3 text-center transition hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.97]"
         >
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 to-rose-500 text-white shadow-md ring-1 ring-white/60">
@@ -400,7 +400,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         <button
           type="button"
-          onClick={() => onSelectMode('online', 'team')}
+          onClick={() => onSelectMode('friends', 'team')}
           className="ios-glass group flex min-h-[110px] cursor-pointer flex-col items-center justify-center gap-2 rounded-3xl p-3 text-center transition hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.97]"
         >
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-b from-sky-300 to-blue-600 text-white shadow-md ring-1 ring-white/60">

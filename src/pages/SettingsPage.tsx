@@ -1,13 +1,10 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  Check,
-  Copy,
   Download,
   Info,
   Moon,
   Music,
   Shield,
-  Smartphone,
   Sparkles,
   Sun,
   Vibrate,
@@ -15,11 +12,6 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import {
-  DAILY_REWARDED_AD_LIMIT,
-  getAdMobConfig,
-  isNativeAdMobAvailable,
-} from '../services/admob';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { PlayerProfile } from '../services/storage';
 
@@ -34,14 +26,8 @@ interface SettingsPageProps {
   onReplayOnboarding: () => void;
   onOpenPrivacy: () => void;
   onOpenAbout: () => void;
-  onTriggerTestAd: () => void;
+  onTriggerTestAd?: () => void;
 }
-
-const CAPACITOR_COMMANDS = `npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor-community/admob
-npm run build
-npx cap add android
-npx cap sync android
-npx cap open android`;
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   profile,
@@ -54,27 +40,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onReplayOnboarding,
   onOpenPrivacy,
   onOpenAbout,
-  onTriggerTestAd,
 }) => {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const adConfig = getAdMobConfig();
-  const isNative = isNativeAdMobAvailable();
   const pwa = usePWAInstall();
-
-  const copy = async (text: string, key: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
-      // Ignore
-    }
-  };
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pb-24 pt-4 sm:px-6 lg:pb-12 lg:pt-6">
       <div>
-        <p className="text-xs font-medium text-amber-200/90">Preferences & Launch Kit</p>
+        <p className="text-xs font-medium text-amber-200/90">Preferences</p>
         <h1 className="font-display mt-1 text-3xl font-bold text-[#f5f0e6]">Settings</h1>
       </div>
 
@@ -264,96 +236,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
         </section>
       )}
-
-      {/* Google AdMob Config */}
-      <section className="panel-glass space-y-4 rounded-3xl border border-white/12 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="font-display text-xl font-semibold text-[#f5f0e6]">
-              Google AdMob Rewarded Ads
-            </h2>
-            <p className="mt-1 text-xs text-[#d6cec0]/75">
-              {isNative
-                ? 'Native Android AdMob SDK detected.'
-                : 'Running safe official Google test IDs in browser preview.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onTriggerTestAd}
-            className="min-h-[40px] cursor-pointer rounded-xl bg-amber-400 px-4 text-xs font-bold text-[#1a130b] hover:bg-amber-300"
-          >
-            Test Rewarded Ad
-          </button>
-        </div>
-
-        <div className="grid gap-2.5 text-xs sm:grid-cols-2">
-          {[
-            { label: 'App ID', key: 'app', val: adConfig.appId },
-            { label: 'Rewarded Video Unit', key: 'rewarded', val: adConfig.rewardedUnitId },
-            { label: 'Banner Unit', key: 'banner', val: adConfig.bannerUnitId },
-            { label: 'Interstitial Unit', key: 'interstitial', val: adConfig.interstitialUnitId },
-          ].map((item) => (
-            <div
-              key={item.key}
-              className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3.5 py-2.5"
-            >
-              <div className="min-w-0">
-                <div className="text-[#d6cec0]/65">{item.label}</div>
-                <div className="font-mono-num mt-0.5 truncate text-[#f5f0e6]">{item.val}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => copy(item.val, item.key)}
-                aria-label={`Copy ${item.label}`}
-                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-white/10 text-[#f5f0e6] hover:bg-white/20"
-              >
-                {copiedKey === item.key ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          ))}
-        </div>
-
-        <p className="text-xs text-[#d6cec0]/68">
-          Rewarded ads watched today:{' '}
-          <span className="font-mono-num text-amber-200">
-            {profile.adStats.watchedToday}/{DAILY_REWARDED_AD_LIMIT}
-          </span>
-          <span className="mx-2" aria-hidden="true">·</span>
-          Total lifetime: <span className="font-mono-num text-[#f5f0e6]">{profile.adStats.totalWatched}</span>
-        </p>
-      </section>
-
-      {/* Google Play Store Kit */}
-      <section className="panel-glass space-y-4 rounded-3xl border border-white/12 p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Smartphone className="h-5 w-5 text-amber-300" />
-            <h2 className="font-display text-xl font-semibold text-[#f5f0e6]">
-              Google Play Store Packaging
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={() => copy(CAPACITOR_COMMANDS, 'cap')}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-amber-300 hover:text-amber-200"
-          >
-            {copiedKey === 'cap' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copiedKey === 'cap' ? 'Copied' : 'Copy commands'}</span>
-          </button>
-        </div>
-
-        <pre className="overflow-x-auto rounded-2xl border border-white/10 bg-black/35 p-4 font-mono-num text-xs leading-relaxed text-emerald-100">
-          {CAPACITOR_COMMANDS}
-        </pre>
-
-        <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed text-[#d6cec0]/80">
-          <li>Replace the test AdMob App ID in <code className="text-amber-200">AndroidManifest.xml</code> with your live AdMob ID.</li>
-          <li>Set <code className="text-amber-200">VITE_ADMOB_REWARDED_ID</code> before running <code className="text-amber-200">npm run build</code>.</li>
-          <li>In Android Studio, choose <strong>Build → Generate Signed App Bundle / APK → Android App Bundle (.aab)</strong>.</li>
-          <li>Upload to Google Play Console, mark “Contains ads = Yes”, add your privacy policy, and start with Closed Testing.</li>
-        </ol>
-      </section>
     </div>
   );
 };

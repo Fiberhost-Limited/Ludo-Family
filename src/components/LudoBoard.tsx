@@ -41,7 +41,7 @@ function starPoints(cx: number, cy: number, outerR: number, innerR: number): str
 }
 
 function renderYard(color: PlayerColor, x: number, y: number) {
-  const innerOffset = 88;
+  const innerOffset = 74;
   const innerSize = 600 - innerOffset * 2;
   const spots = YARD_SPOTS[color];
 
@@ -55,7 +55,7 @@ function renderYard(color: PlayerColor, x: number, y: number) {
         y={y + innerOffset}
         width={innerSize}
         height={innerSize}
-        rx={46}
+        rx={48}
         fill={`url(#bubblePad-${color})`}
       />
       {/* 4 clean recessed circular dimples */}
@@ -64,7 +64,7 @@ function renderYard(color: PlayerColor, x: number, y: number) {
           <circle
             cx={spot.col * CELL}
             cy={spot.row * CELL}
-            r={58}
+            r={72}
             fill={`url(#bubbleWell-${color})`}
           />
         </g>
@@ -243,6 +243,7 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
       cx: number;
       cy: number;
       scale: number;
+      inYard: boolean;
       movable: boolean;
       hopId: number;
       isHopping: boolean;
@@ -255,15 +256,15 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
 
       items.forEach(({ pawn, visualPawn, key, stableOrder }, idx) => {
         const base = getPawnCenter(visualPawn);
+        const inYard = visualPawn.step === -1;
         let dx = 0;
         let dy = 0;
-        let scale = visualPawn.step === FINAL_STEP ? 0.62 : 0.96;
+        let scale =
+          visualPawn.step === FINAL_STEP ? 0.68 : inYard ? 1.16 : 1.08;
 
-        if (visualPawn.step === -1) {
-          dy = 12;
-        } else if (count > 1 && visualPawn.step !== FINAL_STEP) {
+        if (!inYard && count > 1 && visualPawn.step !== FINAL_STEP) {
           const offset = 21;
-          scale = count >= 4 ? 0.62 : count === 3 ? 0.68 : 0.74;
+          scale = count >= 4 ? 0.68 : count === 3 ? 0.74 : 0.8;
           if (count === 2) {
             dx = idx === 0 ? -offset : offset;
             dy = idx === 0 ? -offset * 0.42 : offset * 0.42;
@@ -292,6 +293,7 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
           cx: base.col * CELL + dx,
           cy: base.row * CELL + dy,
           scale,
+          inYard,
           movable,
           hopId,
           isHopping,
@@ -342,59 +344,23 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
             <stop offset="100%" stopColor="#5c4218" />
           </radialGradient>
 
-          {/* Clean tonal board quadrant gradients (matches reference screenshot) */}
-          <linearGradient id="yardGrad-red" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#df5846" />
-            <stop offset="100%" stopColor="#c74434" />
-          </linearGradient>
-          <linearGradient id="yardGrad-green" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#5ead4f" />
-            <stop offset="100%" stopColor="#488f3d" />
-          </linearGradient>
-          <linearGradient id="yardGrad-yellow" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#e8c343" />
-            <stop offset="100%" stopColor="#cfa72d" />
-          </linearGradient>
-          <linearGradient id="yardGrad-blue" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#4e94dc" />
-            <stop offset="100%" stopColor="#3a79c2" />
-          </linearGradient>
-
-          {/* Deeper matte-tonal rounded inner square pads */}
-          <linearGradient id="bubblePad-red" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#9f372b" />
-            <stop offset="100%" stopColor="#8d2d22" />
-          </linearGradient>
-          <linearGradient id="bubblePad-green" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#3f7c36" />
-            <stop offset="100%" stopColor="#366c2e" />
-          </linearGradient>
-          <linearGradient id="bubblePad-yellow" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#b08e2c" />
-            <stop offset="100%" stopColor="#9c7e24" />
-          </linearGradient>
-          <linearGradient id="bubblePad-blue" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#346ba6" />
-            <stop offset="100%" stopColor="#2c5d94" />
-          </linearGradient>
-
-          {/* Clean recessed circular dimples */}
-          <radialGradient id="bubbleWell-red" cx="50%" cy="48%" r="58%">
-            <stop offset="0%" stopColor="#72231b" />
-            <stop offset="100%" stopColor="#611d16" />
-          </radialGradient>
-          <radialGradient id="bubbleWell-green" cx="50%" cy="48%" r="58%">
-            <stop offset="0%" stopColor="#2a5623" />
-            <stop offset="100%" stopColor="#23481d" />
-          </radialGradient>
-          <radialGradient id="bubbleWell-yellow" cx="50%" cy="48%" r="58%">
-            <stop offset="0%" stopColor="#7c631d" />
-            <stop offset="100%" stopColor="#6b5518" />
-          </radialGradient>
-          <radialGradient id="bubbleWell-blue" cx="50%" cy="48%" r="58%">
-            <stop offset="0%" stopColor="#214875" />
-            <stop offset="100%" stopColor="#1b3c63" />
-          </radialGradient>
+          {/* Theme-driven tonal board quadrant gradients */}
+          {ALL_COLORS.map((color) => (
+            <React.Fragment key={`theme-grad-${color}`}>
+              <linearGradient id={`yardGrad-${color}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor={theme.yards[color].main} />
+                <stop offset="100%" stopColor={theme.yards[color].end} />
+              </linearGradient>
+              <linearGradient id={`bubblePad-${color}`} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor={theme.yards[color].pad} />
+                <stop offset="100%" stopColor={theme.yards[color].well} />
+              </linearGradient>
+              <radialGradient id={`bubbleWell-${color}`} cx="50%" cy="48%" r="58%">
+                <stop offset="0%" stopColor={theme.yards[color].well} />
+                <stop offset="100%" stopColor={theme.yards[color].well} stopOpacity="0.92" />
+              </radialGradient>
+            </React.Fragment>
+          ))}
 
           {/* 3D glossy standing bubble pawn head & body gradients */}
           <radialGradient id="pawnBody-red" cx="32%" cy="32%" r="76%">
@@ -514,16 +480,16 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
           let isStart = false;
 
           if (idx === START_INDEX.red) {
-            fill = '#d95343';
+            fill = theme.yards.red.main;
             isStart = true;
           } else if (idx === START_INDEX.green) {
-            fill = '#5ba34f';
+            fill = theme.yards.green.main;
             isStart = true;
           } else if (idx === START_INDEX.yellow) {
-            fill = '#e3be42';
+            fill = theme.yards.yellow.main;
             isStart = true;
           } else if (idx === START_INDEX.blue) {
-            fill = '#4d8fd6';
+            fill = theme.yards.blue.main;
             isStart = true;
           } else if (STAR_TRACK_INDICES.has(idx)) {
             fill = theme.safeBg;
@@ -617,8 +583,11 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
         })()}
 
         {/* Glossy 3D Bubble Standing Pawns (hop 1 cell at a time) */}
-        {placedPawns.map(({ pawn, key, cx, cy, scale, movable, hopId, isHopping }) => {
+        {placedPawns.map(({ pawn, key, cx, cy, scale, inYard, movable, hopId, isHopping }) => {
           const pal = COLOR_PALETTE[pawn.color];
+          // Center pawn silhouette vertically inside circular yard wells in upright screen space
+          // (head top -54.25, body bottom +27 → midpoint -13.625; × 1.16 ≈ 16px offset)
+          const yardCenterY = inYard ? 16 : 0;
           return (
             <g
               key={`pawn-${key}`}
@@ -647,45 +616,49 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
                   : undefined
               }
             >
-              {/* Movable luminous pulse ring anchored under pawn base */}
-              {movable && (
-                <g className="animate-pawn-pulse" transform="translate(0, 12)">
-                  <ellipse rx={44 * scale} ry={28 * scale} fill="rgba(255,255,255,0.34)" />
-                  <ellipse
-                    rx={41 * scale}
-                    ry={25 * scale}
-                    fill="none"
-                    stroke="#ffffff"
-                    strokeWidth={6}
-                  />
-                </g>
-              )}
-
               {/* Generous mobile tap zone */}
-              {movable && <circle r={66} fill="transparent" />}
+              {movable && <circle r={76} fill="transparent" />}
 
               {/* Upright candy-gloss 3D bubble pawn pin (counter-rotated so pawns always stand upright) */}
               <g
                 transform={rotationDeg ? `rotate(${-rotationDeg})` : undefined}
               >
+              {/* Movable luminous pulse ring anchored under pawn base in upright screen space */}
+              {movable && (
+                <g transform={`translate(0, ${yardCenterY + 24 * scale})`}>
+                  <g className="animate-pawn-pulse">
+                    <ellipse rx={44 * scale} ry={28 * scale} fill="rgba(255,255,255,0.34)" />
+                    <ellipse
+                      rx={41 * scale}
+                      ry={25 * scale}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth={6}
+                    />
+                  </g>
+                </g>
+              )}
               {/* Grounded elliptical contact shadow stays on board surface and shrinks/fades during hop */}
-              <g transform={`scale(${scale})`}>
-                <ellipse
+              <g transform={`translate(0, ${yardCenterY}) scale(${scale})`}>
+                <g
                   key={`shadow-${key}-${hopId}`}
                   className={isHopping ? 'animate-pawn-hop-shadow' : undefined}
-                  cx={0}
-                  cy={26}
-                  rx={30}
-                  ry={11}
-                  fill="rgba(9,16,32,0.38)"
-                />
+                >
+                  <ellipse
+                    cx={0}
+                    cy={26}
+                    rx={30}
+                    ry={11}
+                    fill="rgba(9,16,32,0.38)"
+                  />
+                </g>
               </g>
-              <g
-                key={`hop-${key}-${hopId}`}
-                className={isHopping ? 'animate-pawn-hop' : undefined}
-                filter="url(#pawnShadow)"
-                transform={`scale(${scale})`}
-              >
+              <g transform={`translate(0, ${yardCenterY}) scale(${scale})`}>
+                <g
+                  key={`hop-${key}-${hopId}`}
+                  className={isHopping ? 'animate-pawn-hop' : undefined}
+                  filter="url(#pawnShadow)"
+                >
 
                 {/* Flared rounded standing body rising into neck */}
                 <path
@@ -747,6 +720,7 @@ export const LudoBoard: React.FC<LudoBoardProps> = ({
                 />
                 {/* Secondary tiny specular pin-dot */}
                 <circle cx={-12} cy={-31} r={2.8} fill="rgba(255,255,255,0.58)" />
+                </g>
               </g>
               </g>
             </g>

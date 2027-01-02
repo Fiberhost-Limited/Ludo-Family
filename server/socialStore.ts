@@ -20,6 +20,42 @@ export interface StoredChatMessage {
   timestamp: number;
 }
 
+export interface StoredClubJoinRequest {
+  id: string;
+  profileId: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface StoredClubInvite {
+  id: string;
+  profileId: string;
+  name: string;
+  fromName: string;
+  createdAt: number;
+}
+
+export interface StoredClubChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  emojiBundle?: string | null;
+  timestamp: number;
+}
+
+export interface StoredClubEvent {
+  id: string;
+  title: string;
+  mode: 'classic' | 'quick' | 'master' | 'team';
+  stake: number;
+  startTime: string;
+  description: string;
+  createdBy: string;
+  attendees: string[];
+  createdAt: number;
+}
+
 export interface StoredClub {
   id: string;
   name: string;
@@ -28,6 +64,13 @@ export interface StoredClub {
   ownerProfileId: string;
   ownerName: string;
   followers: string[];
+  members: string[];
+  pendingRequests: StoredClubJoinRequest[];
+  invites: StoredClubInvite[];
+  chat: StoredClubChatMessage[];
+  events: StoredClubEvent[];
+  musicTrackId: string;
+  musicPlaying: boolean;
   accentHue: number;
   level: number;
   createdAt: number;
@@ -45,10 +88,18 @@ interface SocialDiskShape {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SOCIAL_FILE = path.join(DATA_DIR, 'social.json');
 
-export const MAX_BUDDIES_PER_PLAYER = 25;
 const MAX_CHAT_PER_THREAD = 60;
+const MAX_CLUB_CHAT = 80;
+const MAX_CLUB_EVENTS = 16;
 const MAX_CLUBS = 200;
 const MAX_RECENTS_PER_PLAYER = 12;
+
+export const ALLOWED_MUSIC_TRACKS = new Set([
+  'lofi_breeze',
+  'royal_table',
+  'festive_beat',
+  'midnight_tea',
+]);
 
 export const ALLOWED_CLUB_REGIONS = new Set([
   'Bangladesh',
@@ -66,12 +117,47 @@ export const ALLOWED_CLUB_CATEGORIES = new Set<ClubCategory>([
   'Party',
 ]);
 
+const ALLOWED_EVENT_MODES = new Set<StoredClubEvent['mode']>([
+  'classic',
+  'quick',
+  'master',
+  'team',
+]);
+
 const buddiesByProfile = new Map<string, Set<string>>();
 let buddyRequests: StoredBuddyRequest[] = [];
 const chatsByPair = new Map<string, StoredChatMessage[]>();
 const clubsById = new Map<string, StoredClub>();
 const recentsByProfile = new Map<string, string[]>();
 let persistTimer: NodeJS.Timeout | null = null;
+
+function buildDefaultEvents(ownerName: string, ownerId: string): StoredClubEvent[] {
+  const now = Date.now();
+  return [
+    {
+      id: `evt_classic_${crypto.randomBytes(3).toString('hex')}`,
+      title: 'Weekend Classic Cup',
+      mode: 'classic',
+      stake: 100,
+      startTime: 'Sat · 8:00 PM',
+      description: 'Friendly 4-player classic Ludo knockout with bragging rights.',
+      createdBy: ownerName,
+      attendees: [ownerId],
+      createdAt: now,
+    },
+    {
+      id: `evt_team_${crypto.randomBytes(3).toString('hex')}`,
+      title: '2v2 Family Night',
+      mode: 'team',
+      stake: 0,
+      startTime: 'Sun · 9:00 PM',
+      description: 'Pair up with a club buddy for free team-up matches.',
+      createdBy: ownerName,
+      attendees: [ownerId],
+      createdAt: now - 1000,
+    },
+  ];
+}
 
 function pairKey(a: string, b: string): string {
   return a < b ? `${a}::${b}` : `${b}::${a}`;
@@ -136,16 +222,59 @@ export function loadSocialFromDisk(): void {
         const category: ClubCategory = ALLOWED_CLUB_CATEGORIES.has(c.category)
           ? c.category
           : 'Family';
+        const ownerProfileId = sanitizeProfileId(c.ownerProfileId);
+        const ownerName = sanitizeDisplayName(c.ownerName);
+        const members = Array.from(
+          new Set(
+            [
+              ownerProfileId,
+              ...(Array.isArray(c.members) ? c.members.map(sanitizeProfileId) : []),
+            ].filter(Boolean),
+          ),
+        );
+        const followers = Array.from(
+          new Set(
+            [
+              ownerProfileId,
+              ...(Array.isArray(c.followers) ? c.followers.map(sanitizeProfileId) : []),
+            ].filter(Boolean),
+          ),
+        );
         clubsById.set(c.id, {
           id: c.id,
           name: sanitizeClubText(c.name, 26),
           region,
           category,
-          ownerProfileId: sanitizeProfileId(c.ownerProfileId),
-          ownerName: sanitizeDisplayName(c.ownerName),
-          followers: Array.isArray(c.followers)
-            ? Array.from(new Set(c.followers.map(sanitizeProfileId).filter(Boolean)))
+          ownerProfileId,
+          ownerName,
+          followers,
+          members,
+          pendingRequests: Array.isArray(c.pendingRequests)
+            ? c.pendingRequests
+                .filter((r) => r && typeof r.id === 'string' && sanitizeProfileId(r.profileId))
+                .slice(-50)
             : [],
+          invites: Array.isArray(c.invites)
+            ? c.invites
+                .filter((i) => i && typeof i.id === 'string' && sanitizeProfileId(i.profileId))
+                .slice(-50)
+            : [],
+          chat: Array.isArray(c.chat)
+            ? c.chat
+                .filter((m) => m && typeof m.id === 'string' && typeof m.text === 'string')
+                .slice(-MAX_CLUB_CHAT)
+            : [],
+          events:
+            Array.isArray(c.events) && c.events.length > 0
+              ? c.events
+                  .filter((e) => e && typeof e.id === 'string' && typeof e.title === 'string')
+                  .slice(0, MAX_CLUB_EVENTS)
+              : buildDefaultEvents(ownerName, ownerProfileId),
+          musicTrackId:
+            typeof c.musicTrackId === 'string' && ALLOWED_MUSIC_TRACKS.has(c.musicTrackId)
+              ? c.musicTrackId
+              : 'lofi_breeze',
+          musicPlaying: Boolean(c.musicPlaying),
           accentHue:
             typeof c.accentHue === 'number' && Number.isFinite(c.accentHue)
               ? Math.max(0, Math.min(359, Math.round(c.accentHue)))
@@ -232,16 +361,6 @@ export function createBuddyRequest(
   if (from === to) return { ok: false, error: 'You cannot add yourself as a buddy.' };
   if (areBuddies(from, to)) return { ok: false, error: 'Already in your Game Buddies list.' };
 
-  const fromCount = buddiesByProfile.get(from)?.size ?? 0;
-  const toCount = buddiesByProfile.get(to)?.size ?? 0;
-  if (fromCount >= MAX_BUDDIES_PER_PLAYER) {
-    return { ok: false, error: `You can add a maximum of ${MAX_BUDDIES_PER_PLAYER} buddies.` };
-  }
-  if (toCount >= MAX_BUDDIES_PER_PLAYER) {
-    return { ok: false, error: 'This player already has 25 buddies.' };
-  }
-
-  // If reverse request already exists, accept automatically
   const reverse = buddyRequests.find((r) => r.fromProfileId === to && r.toProfileId === from);
   if (reverse) {
     respondBuddyRequest(reverse.id, from, 'accept');
@@ -279,10 +398,6 @@ export function respondBuddyRequest(
   if (action === 'accept') {
     const aSet = buddiesByProfile.get(req.fromProfileId) ?? new Set<string>();
     const bSet = buddiesByProfile.get(req.toProfileId) ?? new Set<string>();
-    if (aSet.size >= MAX_BUDDIES_PER_PLAYER || bSet.size >= MAX_BUDDIES_PER_PLAYER) {
-      schedulePersist();
-      return { ok: false, error: `Maximum ${MAX_BUDDIES_PER_PLAYER} buddies limit reached.` };
-    }
     aSet.add(req.toProfileId);
     bSet.add(req.fromProfileId);
     buddiesByProfile.set(req.fromProfileId, aSet);
@@ -370,6 +485,7 @@ export function createClub(input: {
   const category: ClubCategory = ALLOWED_CLUB_CATEGORIES.has(input.category)
     ? input.category
     : 'Family';
+  const ownerName = sanitizeDisplayName(input.ownerName);
   const id = `club_${crypto.randomBytes(6).toString('hex')}`;
   const hash = name.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
   const club: StoredClub = {
@@ -378,8 +494,23 @@ export function createClub(input: {
     region,
     category,
     ownerProfileId: ownerId,
-    ownerName: sanitizeDisplayName(input.ownerName),
+    ownerName,
     followers: [ownerId],
+    members: [ownerId],
+    pendingRequests: [],
+    invites: [],
+    chat: [
+      {
+        id: crypto.randomUUID(),
+        senderId: ownerId,
+        senderName: ownerName,
+        text: `Welcome to ${name}! Say hi, turn on music, and join our next event.`,
+        timestamp: Date.now(),
+      },
+    ],
+    events: buildDefaultEvents(ownerName, ownerId),
+    musicTrackId: 'lofi_breeze',
+    musicPlaying: false,
     accentHue: (hash * 37) % 360,
     level: 1,
     createdAt: Date.now(),
@@ -420,4 +551,302 @@ export function recordClubVisit(profileId: string, clubId: string): void {
   current.unshift(clubId);
   recentsByProfile.set(pid, current.slice(0, MAX_RECENTS_PER_PLAYER));
   schedulePersist();
+}
+
+export function isClubMember(club: StoredClub, profileId: string): boolean {
+  const pid = sanitizeProfileId(profileId);
+  return Boolean(pid && (club.ownerProfileId === pid || club.members.includes(pid)));
+}
+
+export function requestJoinClub(
+  clubId: string,
+  profileId: string,
+  playerName: string,
+): { ok: true; club: StoredClub } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const pid = sanitizeProfileId(profileId);
+  if (!club || !pid) return { ok: false, error: 'Club not found.' };
+  if (isClubMember(club, pid)) return { ok: false, error: 'You are already a club member.' };
+  if (club.pendingRequests.some((r) => r.profileId === pid)) {
+    return { ok: false, error: 'Join request already pending host approval.' };
+  }
+  club.pendingRequests.push({
+    id: crypto.randomUUID(),
+    profileId: pid,
+    name: sanitizeDisplayName(playerName),
+    createdAt: Date.now(),
+  });
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, club };
+}
+
+export function respondClubJoinRequest(
+  clubId: string,
+  actorId: string,
+  requestId: string,
+  action: 'accept' | 'reject',
+): { ok: true; club: StoredClub; memberName: string } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const actor = sanitizeProfileId(actorId);
+  if (!club || !actor) return { ok: false, error: 'Club not found.' };
+  if (club.ownerProfileId !== actor) {
+    return { ok: false, error: 'Only the club host can approve or reject requests.' };
+  }
+  const idx = club.pendingRequests.findIndex((r) => r.id === requestId);
+  if (idx === -1) return { ok: false, error: 'Join request not found.' };
+
+  const req = club.pendingRequests[idx];
+  club.pendingRequests.splice(idx, 1);
+  if (action === 'accept') {
+    if (!club.members.includes(req.profileId)) club.members.push(req.profileId);
+    if (!club.followers.includes(req.profileId)) club.followers.push(req.profileId);
+    club.chat.push({
+      id: crypto.randomUUID(),
+      senderId: actor,
+      senderName: 'Club Notice',
+      text: `${req.name} joined the club!`,
+      timestamp: Date.now(),
+    });
+    if (club.chat.length > MAX_CLUB_CHAT) club.chat.splice(0, club.chat.length - MAX_CLUB_CHAT);
+  }
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, club, memberName: req.name };
+}
+
+export function invitePlayerToClub(
+  clubId: string,
+  actorId: string,
+  targetProfileId: string,
+  targetName: string,
+  fromName: string,
+): { ok: true; club: StoredClub; invite: StoredClubInvite } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const actor = sanitizeProfileId(actorId);
+  const target = sanitizeProfileId(targetProfileId);
+  if (!club || !actor) return { ok: false, error: 'Club not found.' };
+  if (!isClubMember(club, actor)) {
+    return { ok: false, error: 'Only club members can send invitations.' };
+  }
+  if (!target || target.length < 6) {
+    return { ok: false, error: 'Enter a valid Player ID (min 6 characters).' };
+  }
+  if (isClubMember(club, target)) {
+    return { ok: false, error: 'This player is already in the club.' };
+  }
+  if (club.invites.some((i) => i.profileId === target)) {
+    return { ok: false, error: 'Invitation already sent — waiting for player acceptance.' };
+  }
+  const invite: StoredClubInvite = {
+    id: crypto.randomUUID(),
+    profileId: target,
+    name: sanitizeDisplayName(targetName),
+    fromName: sanitizeDisplayName(fromName),
+    createdAt: Date.now(),
+  };
+  club.invites.push(invite);
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, club, invite };
+}
+
+export function respondClubInvite(
+  clubId: string,
+  actorId: string,
+  inviteId: string,
+  action: 'accept' | 'decline',
+): { ok: true; club: StoredClub } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const actor = sanitizeProfileId(actorId);
+  if (!club || !actor) return { ok: false, error: 'Club not found.' };
+
+  const idx = club.invites.findIndex((i) => i.id === inviteId && i.profileId === actor);
+  if (idx === -1) return { ok: false, error: 'Invitation not found.' };
+
+  const inv = club.invites[idx];
+  club.invites.splice(idx, 1);
+
+  if (action === 'accept') {
+    if (!club.members.includes(actor)) club.members.push(actor);
+    if (!club.followers.includes(actor)) club.followers.push(actor);
+    club.pendingRequests = club.pendingRequests.filter((r) => r.profileId !== actor);
+    club.chat.push({
+      id: crypto.randomUUID(),
+      senderId: actor,
+      senderName: 'Club Notice',
+      text: `${inv.name} accepted the invite and joined the club!`,
+      timestamp: Date.now(),
+    });
+    if (club.chat.length > MAX_CLUB_CHAT) club.chat.splice(0, club.chat.length - MAX_CLUB_CHAT);
+  }
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, club };
+}
+
+export function getClubInvitesForProfile(profileId: string): Array<{
+  id: string;
+  clubId: string;
+  clubName: string;
+  profileId: string;
+  name: string;
+  fromName: string;
+  createdAt: number;
+}> {
+  const pid = sanitizeProfileId(profileId);
+  if (!pid) return [];
+  const results: Array<{
+    id: string;
+    clubId: string;
+    clubName: string;
+    profileId: string;
+    name: string;
+    fromName: string;
+    createdAt: number;
+  }> = [];
+  for (const club of clubsById.values()) {
+    for (const inv of club.invites) {
+      if (inv.profileId === pid) {
+        results.push({
+          ...inv,
+          clubId: club.id,
+          clubName: club.name,
+        });
+      }
+    }
+  }
+  return results.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function appendClubChat(
+  clubId: string,
+  senderId: string,
+  senderName: string,
+  rawText: string,
+  rawEmojiBundle?: unknown,
+): { ok: true; message: StoredClubChatMessage } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const pid = sanitizeProfileId(senderId);
+  if (!club || !pid) return { ok: false, error: 'Club not found.' };
+  if (!isClubMember(club, pid)) {
+    return { ok: false, error: 'Join the club (via request/approval) to chat.' };
+  }
+  const text = sanitizeChatText(rawText);
+  const emojiBundle =
+    typeof rawEmojiBundle === 'string' && /^[a-z0-9_-]{2,24}$/i.test(rawEmojiBundle)
+      ? rawEmojiBundle
+      : null;
+  if (!text) return { ok: false, error: 'Message cannot be empty.' };
+
+  const message: StoredClubChatMessage = {
+    id: crypto.randomUUID(),
+    senderId: pid,
+    senderName: sanitizeDisplayName(senderName),
+    text,
+    emojiBundle,
+    timestamp: Date.now(),
+  };
+  club.chat.push(message);
+  if (club.chat.length > MAX_CLUB_CHAT) {
+    club.chat.splice(0, club.chat.length - MAX_CLUB_CHAT);
+  }
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, message };
+}
+
+export function createClubEvent(
+  clubId: string,
+  actorId: string,
+  input: {
+    title: string;
+    mode: string;
+    stake: number;
+    startTime: string;
+    description: string;
+    createdBy: string;
+  },
+): { ok: true; event: StoredClubEvent } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const pid = sanitizeProfileId(actorId);
+  if (!club || !pid) return { ok: false, error: 'Club not found.' };
+  if (!isClubMember(club, pid)) {
+    return { ok: false, error: 'Only club members can create events.' };
+  }
+  const title = sanitizeClubText(input.title, 40);
+  if (title.length < 3) return { ok: false, error: 'Event title must be at least 3 characters.' };
+
+  const mode: StoredClubEvent['mode'] = ALLOWED_EVENT_MODES.has(input.mode as StoredClubEvent['mode'])
+    ? (input.mode as StoredClubEvent['mode'])
+    : 'classic';
+  const stake = [0, 100, 250, 500].includes(Number(input.stake)) ? Number(input.stake) : 0;
+  const startTime = sanitizeClubText(input.startTime, 28) || 'Tonight · 9:00 PM';
+  const description = sanitizeClubText(input.description, 120) || 'Friendly club event match.';
+
+  const event: StoredClubEvent = {
+    id: `evt_${crypto.randomBytes(4).toString('hex')}`,
+    title,
+    mode,
+    stake,
+    startTime,
+    description,
+    createdBy: sanitizeDisplayName(input.createdBy),
+    attendees: [pid],
+    createdAt: Date.now(),
+  };
+  club.events.unshift(event);
+  if (club.events.length > MAX_CLUB_EVENTS) {
+    club.events.splice(MAX_CLUB_EVENTS);
+  }
+  club.chat.push({
+    id: crypto.randomUUID(),
+    senderId: pid,
+    senderName: 'Club Event',
+    text: `New event: ${title} (${startTime})`,
+    timestamp: Date.now(),
+  });
+  if (club.chat.length > MAX_CLUB_CHAT) club.chat.splice(0, club.chat.length - MAX_CLUB_CHAT);
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, event };
+}
+
+export function toggleClubEventRsvp(
+  clubId: string,
+  profileId: string,
+  eventId: string,
+): { ok: true; event: StoredClubEvent } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const pid = sanitizeProfileId(profileId);
+  if (!club || !pid) return { ok: false, error: 'Club not found.' };
+  const event = club.events.find((e) => e.id === eventId);
+  if (!event) return { ok: false, error: 'Event not found.' };
+
+  const idx = event.attendees.indexOf(pid);
+  if (idx >= 0) {
+    event.attendees.splice(idx, 1);
+  } else {
+    event.attendees.push(pid);
+  }
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, event };
+}
+
+export function setClubMusicState(
+  clubId: string,
+  actorId: string,
+  trackId: string,
+  playing: boolean,
+): { ok: true; musicTrackId: string; musicPlaying: boolean } | { ok: false; error: string } {
+  const club = clubsById.get(clubId);
+  const pid = sanitizeProfileId(actorId);
+  if (!club || !pid) return { ok: false, error: 'Club not found.' };
+  const safeTrack = ALLOWED_MUSIC_TRACKS.has(trackId) ? trackId : 'lofi_breeze';
+  club.musicTrackId = safeTrack;
+  club.musicPlaying = Boolean(playing);
+  club.updatedAt = Date.now();
+  schedulePersist();
+  return { ok: true, musicTrackId: club.musicTrackId, musicPlaying: club.musicPlaying };
 }

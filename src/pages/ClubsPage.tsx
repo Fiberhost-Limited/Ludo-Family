@@ -5,6 +5,9 @@ import {
   Flame,
   Globe,
   Heart,
+  MailCheck,
+  MessageCircle,
+  Music,
   Play,
   Plus,
   Search,
@@ -13,9 +16,15 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { ClubCategory, ClubsApiResponse, ClubSummary } from '../shared/protocol';
+import type {
+  ClubCategory,
+  ClubInviteEntry,
+  ClubsApiResponse,
+  ClubSummary,
+} from '../shared/protocol';
 import type { LudoVariant } from '../shared/ludoEngine';
 import { HumanAvatar, pickHumanAvatarIndex } from '../components/HumanAvatar';
+import { ClubLoungeModal } from '../components/ClubLoungeModal';
 
 interface ClubsPageProps {
   profileId: string;
@@ -50,6 +59,8 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
   const [clubCategory, setClubCategory] = useState<ClubCategory>('Family');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [selectedClubId, setSelectedClubId] = useState<string | null>(null);
+  const [respondingInviteId, setRespondingInviteId] = useState<string | null>(null);
 
   const loadClubs = useCallback(async () => {
     setLoading(true);
@@ -101,6 +112,46 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
       onToast(json.isFollowing ? `Followed ${club.name}` : `Unfollowed ${club.name}`);
     } catch {
       onToast('Could not update follow state.');
+    }
+  };
+
+  const handleOpenLounge = (club: ClubSummary) => {
+    setSelectedClubId(club.id);
+    void fetch(`/api/clubs/${encodeURIComponent(club.id)}/visit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileId }),
+    }).catch(() => {
+      // Non-blocking
+    });
+  };
+
+  const handleRespondTopInvite = async (invite: ClubInviteEntry, action: 'accept' | 'decline') => {
+    setRespondingInviteId(invite.id);
+    try {
+      const res = await fetch(
+        `/api/clubs/${encodeURIComponent(invite.clubId)}/invites/${encodeURIComponent(invite.id)}/respond`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profileId, action }),
+        },
+      );
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        onToast(json.error || 'Could not update invitation.');
+        return;
+      }
+      onToast(
+        action === 'accept'
+          ? `Joined ${invite.clubName}!`
+          : `Declined invitation from ${invite.clubName}.`,
+      );
+      void loadClubs();
+    } catch {
+      onToast('Network error updating invitation.');
+    } finally {
+      setRespondingInviteId(null);
     }
   };
 
@@ -158,9 +209,10 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
 
   const clubs = data?.clubs ?? [];
   const topOwners = data?.topOwners ?? [];
+  const myInvites = data?.myInvites ?? [];
 
   return (
-    <div className="mx-auto w-full max-w-4xl px-3 pb-28 pt-3 sm:px-6 lg:pb-12 lg:pt-5">
+    <div className="mx-auto min-h-[calc(100dvh-110px)] w-full max-w-4xl overflow-x-clip px-3 pb-28 pt-3 sm:px-6 lg:pb-12 lg:pt-5">
       {/* Top Club Banner & Quick Utilities */}
       <section className="ios-glass relative overflow-hidden rounded-3xl border border-white/25 p-4 shadow-xl">
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-fuchsia-500/25 via-purple-700/15 to-amber-400/15" />
@@ -270,6 +322,47 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
         )}
       </section>
 
+      {/* Pending Club Invitations (User must Accept or Decline) */}
+      {myInvites.length > 0 && (
+        <section className="mt-4 space-y-2 rounded-3xl border border-amber-300/55 bg-amber-400/18 p-3.5 shadow-lg">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
+            <MailCheck className="h-4 w-4" />
+            <span>Club Invitations ({myInvites.length})</span>
+          </div>
+          {myInvites.map((inv) => (
+            <div
+              key={inv.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-black/30 px-3 py-2"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-white">{inv.clubName}</p>
+                <p className="truncate text-[10px] text-white/75">
+                  Invited by {inv.fromName}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={respondingInviteId === inv.id}
+                  onClick={() => void handleRespondTopInvite(inv, 'accept')}
+                  className="cursor-pointer rounded-xl bg-emerald-400 px-3 py-1.5 text-[11px] font-extrabold text-[#062417] hover:bg-emerald-300 disabled:opacity-60"
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  disabled={respondingInviteId === inv.id}
+                  onClick={() => void handleRespondTopInvite(inv, 'decline')}
+                  className="cursor-pointer rounded-xl bg-white/15 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/25 disabled:opacity-60"
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
       {/* Sub-controls: My -> Followed / Recents OR Explore/Hot -> Region filter */}
       {tab === 'my' ? (
         <div className="mt-4 flex justify-center">
@@ -299,7 +392,7 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
           </div>
         </div>
       ) : (
-        <div className="mt-4 flex gap-1.5 overflow-x-auto pb-1">
+        <div className="no-scrollbar mt-4 flex gap-1.5 overflow-x-auto pb-1">
           {REGIONS.map((r) => (
             <button
               key={r}
@@ -326,7 +419,7 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
               <span>Top Club Hosts</span>
             </span>
           </div>
-          <div className="flex gap-3 overflow-x-auto pb-1">
+          <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1">
             {topOwners.map((owner, idx) => (
               <div
                 key={owner.profileId}
@@ -377,26 +470,66 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
           <span className="text-[10px] text-white/75">Host your family & friends</span>
         </button>
 
+        {!data && loading && [0, 1].map((idx) => (
+          <div
+            key={`club-skeleton-${idx}`}
+            aria-hidden="true"
+            className="min-h-[168px] animate-pulse rounded-3xl border border-white/10 bg-white/8"
+          />
+        ))}
+
         {clubs.map((club) => (
           <div
             key={club.id}
-            className="flex min-h-[168px] flex-col justify-between overflow-hidden rounded-3xl border border-white/18 bg-black/28 shadow-lg"
+            className="flex min-h-[178px] flex-col justify-between overflow-hidden rounded-3xl border border-white/18 bg-black/28 shadow-lg transition hover:border-amber-200/45"
           >
             <div
-              className="relative flex flex-1 flex-col justify-between p-3"
+              role="button"
+              tabIndex={0}
+              onClick={() => handleOpenLounge(club)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleOpenLounge(club);
+                }
+              }}
+              className="relative flex flex-1 cursor-pointer flex-col justify-between p-3 text-left"
               style={{
                 background: `linear-gradient(155deg, hsl(${club.accentHue} 62% 38% / 0.85), hsl(${(club.accentHue + 38) % 360} 58% 20% / 0.92))`,
               }}
             >
               <div className="flex items-start justify-between gap-1">
-                <span className="rounded-lg bg-black/35 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-200">
-                  {club.category}
-                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="rounded-lg bg-black/35 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-200">
+                    {club.category}
+                  </span>
+                  {club.musicPlaying && (
+                    <span
+                      title="Music playing in lounge"
+                      className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400 text-[#052617]"
+                    >
+                      <Music className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+                  {club.pendingRequestCount > 0 && (
+                    <span className="rounded-md bg-amber-400 px-1.5 py-0.5 font-mono-num text-[9px] font-black text-[#231002]">
+                      {club.pendingRequestCount} req
+                    </span>
+                  )}
+                  {club.hasPendingInvite && (
+                    <span className="rounded-md bg-emerald-400 px-1.5 py-0.5 text-[9px] font-black text-[#052617]">
+                      Invited
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={() => void handleToggleFollow(club)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleToggleFollow(club);
+                  }}
                   aria-label={club.isFollowing ? `Unfollow ${club.name}` : `Follow ${club.name}`}
-                  className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition active:scale-90 ${
+                  className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full transition active:scale-90 ${
                     club.isFollowing
                       ? 'bg-rose-500 text-white shadow'
                       : 'bg-black/35 text-white/80 hover:bg-white/25'
@@ -416,19 +549,29 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 bg-[#1c0f38]/90 px-3 py-2">
-              <div className="inline-flex items-center gap-1 font-mono-num text-[10px] font-semibold text-white/80">
+            <div className="flex items-center justify-between gap-1.5 bg-[#1c0f38]/92 px-2.5 py-2">
+              <div className="inline-flex items-center gap-1 font-mono-num text-[10px] font-semibold text-white/85">
                 <Users className="h-3 w-3 text-emerald-300" />
-                <span>{club.followerCount}</span>
+                <span>{club.memberCount || club.followerCount}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleVisitAndPlay(club)}
-                className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-amber-400 px-2.5 text-[10px] font-extrabold text-[#1f1003] transition hover:bg-amber-300 active:scale-95"
-              >
-                <Play className="h-2.5 w-2.5 fill-current" />
-                <span>Play</span>
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenLounge(club)}
+                  className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-white/14 px-2 text-[10px] font-bold text-white transition hover:bg-white/24 active:scale-95"
+                >
+                  <MessageCircle className="h-2.5 w-2.5 text-sky-200" />
+                  <span>Lounge</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleVisitAndPlay(club)}
+                  aria-label={`Play table in ${club.name}`}
+                  className="inline-flex min-h-[28px] cursor-pointer items-center gap-1 rounded-lg bg-amber-400 px-2 text-[10px] font-extrabold text-[#1f1003] transition hover:bg-amber-300 active:scale-95"
+                >
+                  <Play className="h-2.5 w-2.5 fill-current" />
+                </button>
+              </div>
             </div>
           </div>
         ))}
@@ -544,6 +687,19 @@ export const ClubsPage: React.FC<ClubsPageProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Club Lounge Modal (Chat, Emoji Bundles, Music, Events, Live Inspect, Join Requests/Invites) */}
+      {selectedClubId && (
+        <ClubLoungeModal
+          clubId={selectedClubId}
+          profileId={profileId}
+          playerName={playerName}
+          onClose={() => setSelectedClubId(null)}
+          onCreateTable={onCreateTable}
+          onToast={onToast}
+          onClubUpdated={() => void loadClubs()}
+        />
       )}
     </div>
   );

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Coins,
+  Copy,
   Crown,
+  Eye,
   Gem,
   Home,
   List,
@@ -9,7 +11,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  RotateCcw,
+  Send,
   Settings,
   Shield,
   ShoppingBag,
@@ -43,6 +45,7 @@ import type {
   ClientMessage,
   FriendsApiResponse,
   PublicRoomSummary,
+  RoomChatMessage,
   RoomEmote,
   RoomSnapshot,
   ServerMessage,
@@ -50,8 +53,10 @@ import type {
 } from './shared/protocol';
 import { LudoBoard } from './components/LudoBoard';
 import { CornerPlayerPod } from './components/CornerPlayerPod';
+import { BoardEmotePanel } from './components/BoardEmotePanel';
 import {
   HumanAvatar,
+  getAvatarFrameClass,
   getHumanPresetById,
   pickHumanAvatarIndex,
 } from './components/HumanAvatar';
@@ -63,7 +68,7 @@ import { OnboardingModal } from './components/OnboardingModal';
 import { HomePage } from './pages/HomePage';
 import { OnlineHubPage } from './pages/OnlineHubPage';
 import { LocalSetupPage } from './pages/LocalSetupPage';
-import { ShopPage } from './pages/ShopPage';
+import { ShopPage, type ShopTabId } from './pages/ShopPage';
 import { ClubsPage } from './pages/ClubsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -136,9 +141,30 @@ function formatCompactCount(value: number): string {
   return value.toLocaleString();
 }
 
+function calculateMatchPrizes(playerCount: number, stake: number, variant: LudoVariant) {
+  const firstGems = variant === 'quick' ? 2 : 4;
+  const secondGems = 1;
+  if (stake > 0) {
+    const totalPrize = stake * playerCount;
+    const firstPrize = playerCount >= 3 ? Math.round(totalPrize * 0.7) : totalPrize;
+    const secondPrize = playerCount >= 3 ? totalPrize - firstPrize : 0;
+    return { totalPrize, firstPrize, secondPrize, firstGems, secondGems };
+  }
+  const firstPrize = 200;
+  const secondPrize = 80;
+  return {
+    totalPrize: firstPrize + secondPrize,
+    firstPrize,
+    secondPrize,
+    firstGems,
+    secondGems,
+  };
+}
+
 export default function App() {
   const [profile, setProfile] = useState<PlayerProfile>(() => loadProfile());
   const [page, setPage] = useState<Page>('home');
+  const [shopInitialTab, setShopInitialTab] = useState<ShopTabId>('avatars');
   const [onlineInitialVariant, setOnlineInitialVariant] = useState<LudoVariant>('classic');
   const [localGame, setLocalGame] = useState<LudoGameState | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<RoomSnapshot | null>(null);
@@ -157,8 +183,14 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [activeEmote, setActiveEmote] = useState<RoomEmote | null>(null);
   const [showEmotePicker, setShowEmotePicker] = useState(false);
+  const [showRoomChat, setShowRoomChat] = useState(false);
+  const [roomChatMessages, setRoomChatMessages] = useState<RoomChatMessage[]>([]);
+  const [roomChatDraft, setRoomChatDraft] = useState('');
+  const [unreadRoomChat, setUnreadRoomChat] = useState(false);
   const [showGameMenuPopover, setShowGameMenuPopover] = useState(false);
   const [showWinPrizePopover, setShowWinPrizePopover] = useState(false);
+  const [showSpectatorPopover, setShowSpectatorPopover] = useState(false);
+  const [showGemPopover, setShowGemPopover] = useState(false);
   const [pendingAd, setPendingAd] = useState<AdRewardRequest | null>(null);
   const [showSplash, setShowSplash] = useState(true);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -532,6 +564,14 @@ export default function App() {
             }, 2600);
             break;
           }
+          case 'room:chat': {
+            setRoomChatMessages((prev) => [...prev.slice(-39), msg.message]);
+            setShowRoomChat((open) => {
+              if (!open) setUnreadRoomChat(true);
+              return open;
+            });
+            break;
+          }
           case 'game:sound': {
             if (msg.kind === 'roll') sfx.roll();
             else if (msg.kind === 'capture') sfx.capture();
@@ -766,18 +806,18 @@ export default function App() {
       : activeGame.players[0];
 
     const myRank = mySeat?.finishedRank ?? activeGame.players.length;
+    const matchStake = onlineRoom && onlineRoom.stake > 0 ? onlineRoom.stake : 0;
+    const prizes = calculateMatchPrizes(activeGame.players.length, matchStake, activeGame.variant);
     const baseReward =
-      onlineRoom && onlineRoom.stake > 0
-        ? myRank === 1
-          ? onlineRoom.stake * activeGame.players.length
-          : 0
-        : myRank === 1
-          ? 200
-          : myRank === 2
-            ? 80
+      myRank === 1
+        ? prizes.firstPrize
+        : myRank === 2
+          ? prizes.secondPrize
+          : matchStake > 0
+            ? 0
             : 40;
     const gemsEarned =
-      myRank === 1 ? (activeGame.variant === 'quick' ? 2 : 4) : myRank === 2 ? 1 : 0;
+      myRank === 1 ? prizes.firstGems : myRank === 2 ? prizes.secondGems : 0;
 
     setLastMatchReward({ coins: baseReward, gems: gemsEarned, doubled: false });
     setProfile((prev) => ({
@@ -1095,7 +1135,11 @@ export default function App() {
   };
 
   const handleUndoOffline = () => {
-    if (!localGame || onlineRoom || undoStack.length === 0) return;
+    if (!localGame || onlineRoom) return;
+    if (undoStack.length === 0) {
+      showToast('Make a roll or move first to use Undo.');
+      return;
+    }
     if (profile.gems < UNDO_GEM_COST) {
       showToast(`Need ${UNDO_GEM_COST} Gems to Undo — watch an optional video for +5 Gems!`);
       triggerRewardedAd({
@@ -1119,6 +1163,49 @@ export default function App() {
     sfx.click();
     setLocalGame(prevSnapshot);
     showToast(`Undo used (-${UNDO_GEM_COST} Gems)`);
+  };
+
+  const handleSendBoardEmote = (text: string) => {
+    sfx.click();
+    setShowEmotePicker(false);
+    if (onlineRoom) {
+      void sendWs({ type: 'game:emote', text });
+      return;
+    }
+    if (!activeGame) return;
+    const sender = activeGame.players[activeGame.turnIndex] ?? activeGame.players[0];
+    if (!sender) return;
+    const localEmote: RoomEmote = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      color: sender.color,
+      playerName: sender.name,
+      text,
+      timestamp: Date.now(),
+    };
+    setActiveEmote(localEmote);
+    window.setTimeout(() => {
+      setActiveEmote((prev) => (prev?.id === localEmote.id ? null : prev));
+    }, 2600);
+  };
+
+  const handleSendRoomChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = roomChatDraft.trim();
+    if (!text) return;
+    setRoomChatDraft('');
+    if (onlineRoom) {
+      void sendWs({ type: 'room:chat', text });
+      return;
+    }
+    const localSender = activeGame?.players[0];
+    const msg: RoomChatMessage = {
+      id: `lchat-${Date.now()}`,
+      color: localSender?.color ?? 'red',
+      playerName: profile.name || localSender?.name || 'You',
+      text: text.slice(0, 160),
+      timestamp: Date.now(),
+    };
+    setRoomChatMessages((prev) => [...prev.slice(-39), msg]);
   };
 
   const handleBackToHome = () => {
@@ -1210,6 +1297,37 @@ export default function App() {
     showToast(`Purchased +${tokens} Lucky Re-roll token${tokens > 1 ? 's' : ''}!`);
   };
 
+  const handleBuyAvatar = (id: string, currency: 'coins' | 'gems', price: number) => {
+    if (currency === 'gems' ? profile.gems < price : profile.coins < price) {
+      showToast(currency === 'gems' ? 'Not enough gems!' : 'Not enough coins!');
+      return;
+    }
+    sfx.coin();
+    setProfile((prev) => ({
+      ...prev,
+      coins: currency === 'coins' ? prev.coins - price : prev.coins,
+      gems: currency === 'gems' ? prev.gems - price : prev.gems,
+      unlockedAvatars: prev.unlockedAvatars.includes(id)
+        ? prev.unlockedAvatars
+        : [...prev.unlockedAvatars, id],
+      avatarId: id,
+      avatarMode: 'legend',
+      customPhotoDataUrl: null,
+    }));
+    showToast('Avatar unlocked and equipped!');
+  };
+
+  const handleSelectShopAvatar = (id: string) => {
+    sfx.click();
+    setProfile((prev) => ({
+      ...prev,
+      avatarId: id,
+      avatarMode: 'legend',
+      customPhotoDataUrl: null,
+    }));
+    showToast('Avatar equipped!');
+  };
+
   const activeSeat = activeGame ? activeGame.players[activeGame.turnIndex] : null;
   const isYourOnlineTurn = onlineRoom
     ? Boolean(activeSeat && activeSeat.id === onlineRoom.yourPlayerId)
@@ -1236,6 +1354,10 @@ export default function App() {
   const avatar = getAvatarById(profile.avatarId);
   const AvatarIcon = avatar.icon;
   const activeLegendPreset = getHumanPresetById(profile.avatarId);
+  const headerAvatarFrameClass =
+    !profile.customPhotoDataUrl && profile.avatarMode === 'legend' && activeLegendPreset
+      ? getAvatarFrameClass(activeLegendPreset.animation)
+      : '';
   const headerProfilePhoto = profile.customPhotoDataUrl
     ? profile.customPhotoDataUrl
     : profile.avatarMode === 'legend' && activeLegendPreset
@@ -1260,9 +1382,15 @@ export default function App() {
             aria-label={isFullScreenPlay ? 'Back to Home' : 'Open Player Profile'}
             className="group relative flex shrink-0 cursor-pointer items-center gap-2 pr-1"
           >
-            <div className="relative flex h-11 w-11 items-center justify-center rounded-full p-[2px] shadow-[0_6px_18px_rgba(24,14,58,0.34)] ring-2 ring-amber-300/90 transition group-hover:scale-105">
+            <div
+              className={`relative flex h-11 w-11 items-center justify-center rounded-full p-[2px] shadow-[0_6px_18px_rgba(24,14,58,0.34)] transition group-hover:scale-105 ${
+                headerAvatarFrameClass ? headerAvatarFrameClass : 'ring-2 ring-amber-300/90'
+              }`}
+            >
               <div
-                className="flex h-full w-full items-center justify-center overflow-hidden rounded-full text-white shadow-inner"
+                className={`flex h-full w-full items-center justify-center overflow-hidden rounded-full text-white shadow-inner ${
+                  headerAvatarFrameClass ? 'avatar-sheen ring-1 ring-white/50' : ''
+                }`}
                 style={{ background: avatar.bg }}
               >
                 {headerProfilePhoto ? (
@@ -1562,8 +1690,9 @@ export default function App() {
             onCreateRoom={handleCreateOnline}
             onJoinRoom={handleJoinOnline}
             onRefreshRooms={fetchOpenRooms}
+            onOpenRoomsPage={() => navigate('online')}
             onToast={showToast}
-            onBack={() => navigate('home')}
+            onBack={() => navigate(page === 'online' ? 'friends' : 'home')}
           />
         )}
 
@@ -1601,6 +1730,7 @@ export default function App() {
 
         {page === 'shop' && (
           <ShopPage
+            initialTab={shopInitialTab}
             coins={profile.coins}
             gems={profile.gems}
             rerollTokens={profile.rerollTokens}
@@ -1608,6 +1738,10 @@ export default function App() {
             activeTheme={profile.activeTheme}
             unlockedDiceSkins={profile.unlockedDiceSkins}
             activeDiceSkin={profile.activeDiceSkin}
+            unlockedAvatars={profile.unlockedAvatars}
+            activeAvatarId={profile.avatarId}
+            activeAvatarMode={profile.avatarMode}
+            hasCustomPhoto={Boolean(profile.customPhotoDataUrl)}
             adsWatchedToday={profile.adStats.watchedToday}
             onSelectTheme={(id) => {
               sfx.click();
@@ -1621,6 +1755,8 @@ export default function App() {
               showToast('3D Dice skin equipped!');
             }}
             onBuyDiceSkin={handleBuyDiceSkin}
+            onSelectAvatar={handleSelectShopAvatar}
+            onBuyAvatar={handleBuyAvatar}
             onBuyRerollPack={handleBuyRerollPack}
             onWatchAdForCoins={() =>
               triggerRewardedAd({
@@ -1675,7 +1811,11 @@ export default function App() {
                 customPhotoDataUrl: null,
                 avatarMode: 'legend',
               }));
-              showToast('Legend avatar selected!');
+              showToast('Avatar selected!');
+            }}
+            onOpenShopAvatars={() => {
+              setShopInitialTab('avatars');
+              navigate('shop');
             }}
             onUseFacebookPhoto={() => {
               sfx.click();
@@ -1831,7 +1971,8 @@ export default function App() {
                   sfx.click();
                   setAutoPlayEnabled((prev) => !prev);
                 }}
-                showUndo={!onlineRoom && isSeatActive && !seat?.isBot && undoStack.length > 0}
+                showUndo={!onlineRoom && isSeatActive && !seat?.isBot}
+                undoAvailable={undoStack.length > 0}
                 undoCostGems={UNDO_GEM_COST}
                 gemsBalance={profile.gems}
                 onUndo={handleUndoOffline}
@@ -1868,17 +2009,6 @@ export default function App() {
                   >
                     <List className="h-[18px] w-[18px]" />
                   </button>
-                  {!onlineRoom && (
-                    <button
-                      type="button"
-                      onClick={handleRematch}
-                      aria-label="Restart offline match"
-                      title="Restart match"
-                      className="ios-glass flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-white transition hover:bg-white/30 active:scale-95"
-                    >
-                      <RotateCcw className="h-[17px] w-[17px]" />
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -1912,31 +2042,157 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setShowGameMenuPopover(false);
+                      setShowSpectatorPopover(false);
+                      setShowGemPopover(false);
                       setShowWinPrizePopover((v) => !v);
                     }}
-                    className="ios-glass flex h-9 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-[11px] font-extrabold text-amber-200 transition hover:bg-white/30 active:scale-95"
+                    className="ios-glass flex h-9 cursor-pointer items-center gap-1 rounded-xl px-2 text-[11px] font-extrabold text-amber-200 transition hover:bg-white/30 active:scale-95"
                     title="View match prizes"
                   >
                     <Trophy className="h-3.5 w-3.5 text-amber-300" />
                     <span>WIN</span>
-                    <span className="font-mono-num text-white/85">· {goalCount}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGameMenuPopover(false);
+                      setShowWinPrizePopover(false);
+                      setShowGemPopover(false);
+                      setShowSpectatorPopover((v) => !v);
+                    }}
+                    aria-label="Live spectators"
+                    title="Spectators"
+                    className="ios-glass relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-white transition hover:bg-white/30 active:scale-95"
+                  >
+                    <Eye className="h-[18px] w-[18px]" />
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono-num text-[9px] font-black text-white shadow ring-1 ring-white/60">
+                      {onlineRoom?.spectatorCount ?? 0}
+                    </span>
                   </button>
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <div className="ios-glass flex h-9 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-xs font-bold text-white">
+                  <div className="ios-glass hidden h-9 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-xs font-bold text-white sm:flex">
                     <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-sky-300 to-indigo-500">
                       <RefreshCw className="h-3.5 w-3.5" />
                     </span>
                     <span className="font-mono-num">{profile.rerollTokens}</span>
                   </div>
-                  <div className="ios-glass flex h-9 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-xs font-bold text-emerald-100">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-emerald-300 to-teal-500">
-                      <Gem className="h-3.5 w-3.5" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGameMenuPopover(false);
+                      setShowWinPrizePopover(false);
+                      setShowSpectatorPopover(false);
+                      setShowGemPopover((v) => !v);
+                    }}
+                    aria-label="Gems balance — get more gems"
+                    className="ios-glass flex h-9 cursor-pointer items-center gap-1.5 rounded-full pl-1.5 pr-3 text-xs font-bold text-emerald-100 transition hover:bg-white/30 active:scale-95"
+                  >
+                    <span className="relative flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-emerald-300 to-teal-500 shadow-inner">
+                      <Gem className="h-3.5 w-3.5 text-white" />
+                      <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-white ring-1 ring-white">
+                        <Plus className="h-2.5 w-2.5 stroke-[3.2]" />
+                      </span>
                     </span>
                     <span className="font-mono-num">{profile.gems}</span>
-                  </div>
+                  </button>
                 </div>
+
+                {/* 👁 Spectator Popover */}
+                {showSpectatorPopover && (
+                  <div className="animate-toast-in ios-glass-modal absolute left-1/2 top-11 z-30 w-60 -translate-x-1/2 rounded-2xl p-3 text-xs text-white shadow-2xl">
+                    <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                      <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold">
+                        <Eye className="h-4 w-4 text-sky-200" />
+                        Spectators
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowSpectatorPopover(false)}
+                        className="cursor-pointer rounded-full bg-white/15 p-1 hover:bg-white/25"
+                        aria-label="Close spectators"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <p className="mt-2.5 text-[11px] leading-relaxed text-white/80">
+                      {onlineRoom
+                        ? `${onlineRoom.spectatorCount} viewer${onlineRoom.spectatorCount === 1 ? '' : 's'} watching room ${onlineRoom.code}.`
+                        : 'Spectators appear during live online matches.'}
+                    </p>
+                    {onlineRoom && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const shareUrl = `${window.location.origin}/?room=${encodeURIComponent(onlineRoom.code)}`;
+                          navigator.clipboard?.writeText(shareUrl).catch(() => {});
+                          setShowSpectatorPopover(false);
+                          showToast(`Room ${onlineRoom.code} link copied!`);
+                        }}
+                        className="mt-2.5 flex min-h-[34px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-400 text-xs font-extrabold text-[#1f1003] hover:bg-amber-300"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy Room Link</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* 💎 Gem Quick-Get Popover */}
+                {showGemPopover && (
+                  <div className="animate-toast-in ios-glass-modal absolute right-0 top-11 z-30 w-60 rounded-2xl p-3.5 text-xs text-white shadow-2xl">
+                    <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                      <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold text-emerald-200">
+                        <Gem className="h-4 w-4" />
+                        {profile.gems} Gems
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowGemPopover(false)}
+                        className="cursor-pointer rounded-full bg-white/15 p-1 hover:bg-white/25"
+                        aria-label="Close gems menu"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <div className="mt-2.5 flex flex-col gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGemPopover(false);
+                          void triggerRewardedAd({
+                            reason: 'free_gems',
+                            title: 'Free Gems Reward',
+                            rewardLabel: '+5 Gems',
+                            coinsAwarded: 0,
+                            gemsAwarded: 5,
+                            rerollTokensAwarded: 0,
+                          });
+                        }}
+                        className="flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-b from-emerald-300 to-teal-500 px-3 text-xs font-extrabold text-[#052418] shadow transition hover:brightness-105 active:scale-95"
+                      >
+                        <Gem className="h-3.5 w-3.5" />
+                        <span>Get +5 Free Gems ({adsRemainingToday} left)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGemPopover(false);
+                          if (!onlineRoom) {
+                            setLocalGame(null);
+                            navigate('shop');
+                          } else {
+                            showToast('Finish or leave the online match to open Shop.');
+                          }
+                        }}
+                        className="flex min-h-[34px] cursor-pointer items-center justify-center rounded-xl bg-white/15 px-3 text-xs font-semibold text-white hover:bg-white/25"
+                      >
+                        Open Shop (Match Auto-Saved)
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* ≡ Match Menu & Rules Popover */}
                 {showGameMenuPopover && (
@@ -2011,11 +2267,12 @@ export default function App() {
 
                 {/* WIN Trophy Prize Popover */}
                 {showWinPrizePopover && (() => {
-                  const firstPrize =
-                    onlineRoom && onlineRoom.stake > 0
-                      ? onlineRoom.stake * activeGame.players.length
-                      : 200;
-                  const secondPrize = onlineRoom && onlineRoom.stake > 0 ? 0 : 80;
+                  const matchStake = onlineRoom && onlineRoom.stake > 0 ? onlineRoom.stake : 0;
+                  const prizes = calculateMatchPrizes(
+                    activeGame.players.length,
+                    matchStake,
+                    activeGame.variant,
+                  );
                   return (
                     <div className="animate-toast-in ios-glass-modal absolute left-1/2 top-11 z-30 w-64 -translate-x-1/2 rounded-2xl p-3.5 text-white shadow-2xl">
                       <div className="flex items-center justify-between border-b border-white/15 pb-2">
@@ -2033,38 +2290,82 @@ export default function App() {
                         </button>
                       </div>
                       <div className="mt-2.5 space-y-2 text-xs">
+                        <div className="flex items-center justify-between rounded-xl border border-amber-300/35 bg-amber-400/15 px-3 py-1.5">
+                          <span className="font-bold text-amber-100">Total Prize</span>
+                          <span className="inline-flex items-center gap-1 font-mono-num font-extrabold text-amber-200">
+                            <Coins className="h-3.5 w-3.5 text-amber-300" />
+                            {prizes.totalPrize.toLocaleString()}
+                          </span>
+                        </div>
                         <div className="flex items-center justify-between rounded-xl bg-gradient-to-r from-amber-500/35 to-purple-700/40 px-3 py-2">
                           <span className="font-extrabold text-amber-200">1st Place</span>
-                          <span className="inline-flex items-center gap-1 font-mono-num font-extrabold text-white">
-                            <Coins className="h-3.5 w-3.5 text-amber-300" />
-                            {firstPrize.toLocaleString()}
+                          <span className="inline-flex items-center gap-2 font-mono-num font-extrabold text-white">
+                            <span className="inline-flex items-center gap-1">
+                              <Coins className="h-3.5 w-3.5 text-amber-300" />
+                              {prizes.firstPrize.toLocaleString()}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[11px] text-emerald-200">
+                              <Gem className="h-3 w-3" />
+                              {prizes.firstGems}
+                            </span>
                           </span>
                         </div>
                         <div className="flex items-center justify-between rounded-xl bg-white/12 px-3 py-2">
                           <span className="font-bold text-slate-200">2nd Place</span>
-                          <span className="inline-flex items-center gap-1 font-mono-num font-bold text-white/90">
-                            <Coins className="h-3.5 w-3.5 text-amber-200" />
-                            {secondPrize.toLocaleString()}
+                          <span className="inline-flex items-center gap-2 font-mono-num font-bold text-white/95">
+                            <span className="inline-flex items-center gap-1">
+                              <Coins className="h-3.5 w-3.5 text-amber-200" />
+                              {prizes.secondPrize.toLocaleString()}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 text-[11px] text-emerald-200">
+                              <Gem className="h-3 w-3" />
+                              {prizes.secondGems}
+                            </span>
                           </span>
                         </div>
+                        {matchStake === 0 && activeGame.players.length >= 3 && (
+                          <p className="pt-0.5 text-center text-[10px] text-white/65">
+                            3rd+ players also earn 40 coins for finishing.
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
                 })()}
               </div>
 
-              {/* Tiny center progress badge (mirrors gold 0/5 medallion above top players) */}
+              {/* Total Winning Prize Money badge above top players */}
               <div className="flex justify-center">
-                <div className="ios-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono-num text-[11px] font-bold text-amber-200">
-                  <span className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[9px] font-black text-[#2a1704]">
-                    ★
-                  </span>
-                  <span>
-                    {onlineRoom
-                      ? `${onlineRoom.code} · T${activeGame.turnNumber}`
-                      : `T${activeGame.turnNumber}`}
-                  </span>
-                </div>
+                {(() => {
+                  const matchStake = onlineRoom && onlineRoom.stake > 0 ? onlineRoom.stake : 0;
+                  const prizes = calculateMatchPrizes(
+                    activeGame.players.length,
+                    matchStake,
+                    activeGame.variant,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGameMenuPopover(false);
+                        setShowSpectatorPopover(false);
+                        setShowGemPopover(false);
+                        setShowWinPrizePopover((v) => !v);
+                      }}
+                      title="Total winning prize money — tap for 1st & 2nd breakdown"
+                      aria-label={`Total prize ${prizes.totalPrize} coins. Tap for prize breakdown.`}
+                      className="ios-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1 font-mono-num text-[11px] font-extrabold text-amber-200 shadow-sm transition hover:bg-white/25 active:scale-95"
+                    >
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[#2a1704]">
+                        <Coins className="h-2.5 w-2.5 stroke-[2.6]" />
+                      </span>
+                      <span>{prizes.totalPrize.toLocaleString()}</span>
+                      <span className="text-[10px] font-semibold text-white/75">
+                        {onlineRoom ? `Prize · ${onlineRoom.code}` : 'Prize'}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
 
               {/* Core Board Arena: Top Row → Board → Bottom Row */}
@@ -2101,49 +2402,121 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Minimal Bottom Bar (Emoji / quick actions — mirrors reference screenshot) */}
-              <div className="relative flex min-h-[38px] items-center justify-between gap-2">
-                {onlineRoom && showEmotePicker && (
-                  <div className="animate-toast-in ios-glass-modal absolute bottom-11 left-0 z-20 flex max-w-[320px] flex-wrap gap-1.5 rounded-2xl p-2">
-                    {QUICK_EMOTES.map((text) => (
+              {/* Bottom Bar: Rich EMOJI Quick-Phrase Panel + Live CHAT Drawer (Online Matches Only) */}
+              {onlineRoom && (
+              <div className="relative flex min-h-[40px] items-center justify-between gap-2">
+                {showEmotePicker && <BoardEmotePanel onSend={handleSendBoardEmote} />}
+
+                {showRoomChat && (
+                  <div
+                    role="dialog"
+                    aria-label="Match chat"
+                    className="animate-toast-in absolute bottom-12 left-0 z-30 flex w-[min(340px,calc(100vw-20px))] flex-col overflow-hidden rounded-3xl border-2 border-fuchsia-300/45 bg-gradient-to-b from-[#5d2466]/96 to-[#34113d]/98 p-3 text-white shadow-[0_18px_48px_rgba(12,4,26,0.72)] backdrop-blur-xl"
+                  >
+                    <div className="mb-2 flex items-center justify-between border-b border-white/15 pb-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold">
+                        <MessageCircle className="h-4 w-4 text-sky-200" />
+                        {onlineRoom ? `Room ${onlineRoom.code} Chat` : 'Table Chat'}
+                      </span>
                       <button
-                        key={text}
                         type="button"
-                        onClick={() => {
-                          sendWs({ type: 'game:emote', text });
-                          setShowEmotePicker(false);
-                        }}
-                        className="min-h-[32px] cursor-pointer rounded-lg bg-white/15 px-2.5 text-xs font-semibold text-white hover:bg-amber-400 hover:text-[#1a130b]"
+                        onClick={() => setShowRoomChat(false)}
+                        className="cursor-pointer rounded-full bg-white/15 p-1 hover:bg-white/25"
+                        aria-label="Close chat"
                       >
-                        {text}
+                        <X className="h-3.5 w-3.5" />
                       </button>
-                    ))}
+                    </div>
+                    <div className="flex h-40 flex-col gap-1.5 overflow-y-auto rounded-2xl bg-black/28 p-2.5 text-xs">
+                      {roomChatMessages.length === 0 ? (
+                        <p className="m-auto text-center text-[11px] text-white/55">
+                          {onlineRoom
+                            ? 'Send a message to everyone at this table!'
+                            : 'Write a note or use EMOJI for quick reactions.'}
+                        </p>
+                      ) : (
+                        roomChatMessages.map((m) => (
+                          <div
+                            key={m.id}
+                            className="rounded-xl bg-white/12 px-2.5 py-1.5 leading-snug"
+                          >
+                            <span
+                              className="mr-1.5 font-extrabold"
+                              style={{ color: COLOR_PALETTE[m.color].light }}
+                            >
+                              {m.playerName}:
+                            </span>
+                            <span className="text-white/95">{m.text}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <form onSubmit={handleSendRoomChat} className="mt-2 flex gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={160}
+                        value={roomChatDraft}
+                        onChange={(e) => setRoomChatDraft(e.target.value)}
+                        placeholder="Type message..."
+                        className="min-h-[38px] flex-1 rounded-xl border border-white/20 bg-black/30 px-3 text-xs text-white placeholder:text-white/45 outline-none focus:border-amber-300"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!roomChatDraft.trim()}
+                        aria-label="Send chat message"
+                        className="flex min-h-[38px] cursor-pointer items-center justify-center rounded-xl bg-amber-400 px-3.5 text-[#1f1003] shadow transition hover:bg-amber-300 disabled:opacity-45"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
                   </div>
                 )}
 
                 <div className="flex items-center gap-2">
-                  {onlineRoom && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setShowEmotePicker((v) => !v)}
-                        className="ios-glass inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/30 active:scale-95"
-                      >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowRoomChat(false);
+                      setShowEmotePicker((v) => !v);
+                    }}
+                    aria-label={showEmotePicker ? 'Close emoji panel' : 'Open emoji and quick phrases'}
+                    className={`ios-glass inline-flex h-9 min-w-[74px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold tracking-wide text-white transition active:scale-95 ${
+                      showEmotePicker ? 'bg-white/30 ring-1 ring-amber-300/70' : 'hover:bg-white/30'
+                    }`}
+                  >
+                    {showEmotePicker ? (
+                      <X className="h-4 w-4 stroke-[2.8]" />
+                    ) : (
+                      <>
                         <Smile className="h-3.5 w-3.5 text-amber-200" />
                         <span>EMOJI</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowEmotePicker((v) => !v)}
-                        className="ios-glass inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/30 active:scale-95"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5 text-sky-200" />
-                        <span>CHAT</span>
-                      </button>
-                    </>
-                  )}
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEmotePicker(false);
+                      setShowRoomChat((v) => {
+                        const next = !v;
+                        if (next) setUnreadRoomChat(false);
+                        return next;
+                      });
+                    }}
+                    aria-label="Open table chat"
+                    className={`ios-glass relative inline-flex h-9 min-w-[74px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold tracking-wide text-white transition active:scale-95 ${
+                      showRoomChat ? 'bg-white/30 ring-1 ring-sky-300/70' : 'hover:bg-white/30'
+                    }`}
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-sky-200" />
+                    <span>CHAT</span>
+                    {unreadRoomChat && (
+                      <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-[#301242]" />
+                    )}
+                  </button>
                 </div>
               </div>
+              )}
             </div>
           );
         })()}
