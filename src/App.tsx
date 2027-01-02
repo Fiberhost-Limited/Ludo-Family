@@ -3,9 +3,9 @@ import {
   Coins,
   Crown,
   Gem,
-  Globe,
   Home,
   List,
+  MessageCircle,
   Palette,
   Plus,
   RefreshCw,
@@ -38,12 +38,15 @@ import {
   type PlayerSeat,
 } from './shared/ludoEngine';
 import type {
+  BuddySummary,
+  ChatMessageItem,
   ClientMessage,
   FriendsApiResponse,
   PublicRoomSummary,
   RoomEmote,
   RoomSnapshot,
   ServerMessage,
+  SocialOverviewResponse,
 } from './shared/protocol';
 import { LudoBoard } from './components/LudoBoard';
 import { CornerPlayerPod } from './components/CornerPlayerPod';
@@ -61,6 +64,7 @@ import { HomePage } from './pages/HomePage';
 import { OnlineHubPage } from './pages/OnlineHubPage';
 import { LocalSetupPage } from './pages/LocalSetupPage';
 import { ShopPage } from './pages/ShopPage';
+import { ClubsPage } from './pages/ClubsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
@@ -100,6 +104,7 @@ type Page =
   | 'home'
   | 'online'
   | 'friends'
+  | 'clubs'
   | 'setup_ai'
   | 'setup_local'
   | 'shop'
@@ -113,14 +118,14 @@ type Page =
 const QUICK_EMOTES = ['Nice!', 'Lucky 6!', 'Watch out!', 'Good game!', 'Hurry!', 'Oh no!'];
 
 const NAV_ITEMS: Array<{
-  id: 'shop' | 'friends' | 'home' | 'online' | 'profile';
+  id: 'shop' | 'friends' | 'home' | 'clubs' | 'profile';
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'shop', label: 'Shop', icon: ShoppingBag },
   { id: 'friends', label: 'Friends', icon: Users },
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'online', label: 'Online', icon: Globe },
+  { id: 'clubs', label: 'Clubs', icon: Crown },
   { id: 'profile', label: 'Profile', icon: User },
 ];
 
@@ -141,10 +146,19 @@ export default function App() {
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [friendsData, setFriendsData] = useState<FriendsApiResponse | null>(null);
   const [loadingFriends, setLoadingFriends] = useState(false);
+  const [socialData, setSocialData] = useState<SocialOverviewResponse | null>(null);
+  const [chatMessages, setChatMessages] = useState<Record<string, ChatMessageItem[]>>({});
+  const [activeChatPeerId, setActiveChatPeerId] = useState<string | null>(null);
+  const [incomingChallenge, setIncomingChallenge] = useState<{
+    fromName: string;
+    roomCode: string;
+  } | null>(null);
   const [wsError, setWsError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeEmote, setActiveEmote] = useState<RoomEmote | null>(null);
   const [showEmotePicker, setShowEmotePicker] = useState(false);
+  const [showGameMenuPopover, setShowGameMenuPopover] = useState(false);
+  const [showWinPrizePopover, setShowWinPrizePopover] = useState(false);
   const [pendingAd, setPendingAd] = useState<AdRewardRequest | null>(null);
   const [showSplash, setShowSplash] = useState(true);
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -528,6 +542,31 @@ export default function App() {
             else sfx.move();
             break;
           }
+          case 'chat:message': {
+            const incoming = msg.message;
+            const peer =
+              incoming.fromProfileId === profile.playerId
+                ? incoming.toProfileId
+                : incoming.fromProfileId;
+            setChatMessages((prev) => {
+              const list = prev[peer] ?? [];
+              if (list.some((m) => m.id === incoming.id)) return prev;
+              return { ...prev, [peer]: [...list.slice(-59), incoming] };
+            });
+            if (incoming.fromProfileId !== profile.playerId) {
+              showToast('New message from your Game Buddy!');
+            }
+            break;
+          }
+          case 'buddy:request_notify': {
+            showToast(`${msg.fromName} sent you a Buddy request!`);
+            break;
+          }
+          case 'buddy:challenge_notify': {
+            setIncomingChallenge({ fromName: msg.fromName, roomCode: msg.roomCode });
+            showToast(`${msg.fromName} challenged you to room ${msg.roomCode}!`);
+            break;
+          }
         }
       };
 
@@ -538,6 +577,35 @@ export default function App() {
       };
     });
   }, [fetchOpenRooms, profile.playerId, showToast]);
+
+  const fetchSocial = useCallback(async () => {
+    try {
+      const resp = await fetch(`/api/social?profileId=${encodeURIComponent(profile.playerId)}`);
+      if (!resp.ok) return;
+      const data = (await resp.json()) as SocialOverviewResponse;
+      setSocialData(data);
+    } catch {
+      // Ignore transient network errors
+    }
+  }, [profile.playerId]);
+
+  const fetchChatHistory = useCallback(
+    async (peerId: string) => {
+      try {
+        const resp = await fetch(
+          `/api/chat/${encodeURIComponent(peerId)}?profileId=${encodeURIComponent(profile.playerId)}`,
+        );
+        if (!resp.ok) return;
+        const data = (await resp.json()) as { messages?: ChatMessageItem[] };
+        if (Array.isArray(data.messages)) {
+          setChatMessages((prev) => ({ ...prev, [peerId]: data.messages! }));
+        }
+      } catch {
+        // Ignore transient errors
+      }
+    },
+    [profile.playerId],
+  );
 
   const fetchFriends = useCallback(async () => {
     setLoadingFriends(true);
@@ -552,16 +620,38 @@ export default function App() {
           const sameFb =
             prev.facebook?.fbId === fbUser.fbId &&
             prev.facebook?.avatarUrl === fbUser.avatarUrl &&
-            prev.avatarUrl === fbUser.avatarUrl;
+            prev.authProvider === 'facebook';
           if (sameFb) return prev;
           return {
             ...prev,
             name: prev.name === 'Player 1' || !prev.name.trim() ? fbUser.name.slice(0, 18) : prev.name,
-            avatarUrl: fbUser.avatarUrl,
+            avatarUrl: fbUser.avatarUrl ?? prev.avatarUrl,
+            authProvider: 'facebook',
             facebook: {
               fbId: fbUser.fbId,
               name: fbUser.name.slice(0, 18),
               avatarUrl: fbUser.avatarUrl,
+            },
+          };
+        });
+      } else if (data.googleConnected && data.googleUser) {
+        const gUser = data.googleUser;
+        setProfile((prev) => {
+          const sameGoogle =
+            prev.google?.googleId === gUser.googleId &&
+            prev.google?.avatarUrl === gUser.avatarUrl &&
+            prev.authProvider === 'google';
+          if (sameGoogle) return prev;
+          return {
+            ...prev,
+            name: prev.name === 'Player 1' || !prev.name.trim() ? gUser.name.slice(0, 18) : prev.name,
+            avatarUrl: gUser.avatarUrl ?? prev.avatarUrl,
+            authProvider: 'google',
+            google: {
+              googleId: gUser.googleId,
+              name: gUser.name.slice(0, 18),
+              email: gUser.email,
+              avatarUrl: gUser.avatarUrl,
             },
           };
         });
@@ -573,20 +663,28 @@ export default function App() {
     }
   }, []);
 
-  // Load Facebook status on startup and refresh friends list whenever visiting Friends page
+  // Load social/auth status on startup and refresh whenever visiting Friends page
   useEffect(() => {
     if (!isOnline) return;
     void fetchFriends();
-  }, [isOnline, fetchFriends]);
+    void fetchSocial();
+  }, [isOnline, fetchFriends, fetchSocial]);
 
   useEffect(() => {
     if (page !== 'friends' || !isOnline) return;
     void fetchFriends();
+    void fetchSocial();
     const timer = window.setInterval(() => {
       void fetchFriends();
+      void fetchSocial();
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [page, isOnline, fetchFriends]);
+  }, [page, isOnline, fetchFriends, fetchSocial]);
+
+  useEffect(() => {
+    if (!activeChatPeerId || !isOnline) return;
+    void fetchChatHistory(activeChatPeerId);
+  }, [activeChatPeerId, isOnline, fetchChatHistory]);
 
   const sendWs = useCallback(
     async (payload: ClientMessage) => {
@@ -1126,8 +1224,8 @@ export default function App() {
       isYourOnlineTurn,
   );
 
-  const activeNavId: 'shop' | 'friends' | 'home' | 'online' | 'profile' | 'settings' =
-    page === 'setup_ai' || page === 'setup_local'
+  const activeNavId: 'shop' | 'friends' | 'home' | 'clubs' | 'profile' | 'settings' =
+    page === 'setup_ai' || page === 'setup_local' || page === 'online'
       ? 'home'
       : page === 'privacy' || page === 'about'
         ? 'settings'
@@ -1377,14 +1475,25 @@ export default function App() {
             initialVariant={onlineInitialVariant}
             profileId={profile.playerId}
             playerName={profile.name}
+            authProvider={profile.authProvider ?? 'guest'}
             coins={profile.coins}
             openRooms={openRooms}
             loadingRooms={loadingRooms}
             wsError={wsError}
             friendsData={friendsData}
             loadingFriends={loadingFriends}
+            socialData={socialData}
+            chatMessages={chatMessages}
+            activeChatPeerId={activeChatPeerId}
+            onSelectChatPeer={(peerId) => setActiveChatPeerId(peerId)}
+            onSendChat={(toProfileId, text) => {
+              void sendWs({ type: 'chat:send', toProfileId, text });
+            }}
             onRefreshFriends={() => {
               void fetchFriends();
+            }}
+            onRefreshSocial={() => {
+              void fetchSocial();
             }}
             onFacebookConnected={() => {
               showToast('Facebook connected! Profile photo synced.');
@@ -1393,8 +1502,9 @@ export default function App() {
             onFacebookDisconnected={() => {
               setProfile((prev) => ({
                 ...prev,
-                avatarUrl: null,
+                avatarUrl: prev.google?.avatarUrl ?? null,
                 facebook: null,
+                authProvider: prev.google ? 'google' : 'guest',
               }));
               setFriendsData((prev) =>
                 prev
@@ -1409,11 +1519,65 @@ export default function App() {
               );
               showToast('Facebook disconnected.');
             }}
+            onGoogleConnected={() => {
+              showToast('Google connected! Profile photo synced.');
+              void fetchFriends();
+            }}
+            onGoogleDisconnected={() => {
+              setProfile((prev) => ({
+                ...prev,
+                avatarUrl: prev.facebook?.avatarUrl ?? null,
+                google: null,
+                authProvider: prev.facebook ? 'facebook' : 'guest',
+              }));
+              setFriendsData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      googleConnected: false,
+                      googleUser: null,
+                    }
+                  : null,
+              );
+              showToast('Google disconnected.');
+            }}
+            onPlayAsGuest={() => {
+              setProfile((prev) => ({ ...prev, authProvider: 'guest' }));
+              showToast(`Playing as Guest (${profile.name || 'Player'}).`);
+            }}
+            onChallengeBuddy={(buddy: BuddySummary) => {
+              if (onlineRoom?.code) {
+                void sendWs({
+                  type: 'buddy:challenge',
+                  toProfileId: buddy.profileId,
+                  roomCode: onlineRoom.code,
+                });
+                showToast(`Challenge sent to ${buddy.name}!`);
+              } else {
+                handleCreateOnline(2, 0, 'classic');
+                showToast(`Created a table! Share the room code with ${buddy.name}.`);
+              }
+            }}
             onNameChange={(name) => setProfile((prev) => ({ ...prev, name }))}
             onCreateRoom={handleCreateOnline}
             onJoinRoom={handleJoinOnline}
             onRefreshRooms={fetchOpenRooms}
+            onToast={showToast}
             onBack={() => navigate('home')}
+          />
+        )}
+
+        {page === 'clubs' && (
+          <ClubsPage
+            profileId={profile.playerId}
+            playerName={profile.name}
+            onOpenShop={() => navigate('shop')}
+            onOpenOnline={(variant) => {
+              setOnlineInitialVariant(variant ?? 'classic');
+              navigate('online');
+            }}
+            onCreateTable={handleCreateOnline}
+            onToast={showToast}
           />
         )}
 
@@ -1690,13 +1854,16 @@ export default function App() {
 
           return (
             <div className="pt-safe pb-safe mx-auto flex min-h-screen w-full max-w-[540px] flex-col justify-between gap-2 px-2.5 py-2 sm:px-4 sm:py-3">
-              {/* Compact Top Game Utility Bar (matches reference screenshot — icon squares left, tokens & gems right) */}
-              <div className="flex items-center justify-between gap-2">
+              {/* Compact Top Game Utility Bar with Rules/Menu & WIN Prize popovers */}
+              <div className="relative flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleBackToHome}
-                    aria-label={onlineRoom ? 'Leave Room' : 'Back to Home (auto-saved)'}
+                    onClick={() => {
+                      setShowWinPrizePopover(false);
+                      setShowGameMenuPopover((v) => !v);
+                    }}
+                    aria-label="Match menu and rules"
                     className="ios-glass flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-white transition hover:bg-white/30 active:scale-95"
                   >
                     <List className="h-[18px] w-[18px]" />
@@ -1741,13 +1908,19 @@ export default function App() {
                   >
                     <Palette className="h-[18px] w-[18px]" />
                   </button>
-                  <div
-                    className="ios-glass flex h-9 items-center gap-1 rounded-xl px-2 text-[11px] font-extrabold text-amber-200"
-                    title={onlineRoom ? `Room ${onlineRoom.code}` : activeGame.variant}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGameMenuPopover(false);
+                      setShowWinPrizePopover((v) => !v);
+                    }}
+                    className="ios-glass flex h-9 cursor-pointer items-center gap-1 rounded-xl px-2.5 text-[11px] font-extrabold text-amber-200 transition hover:bg-white/30 active:scale-95"
+                    title="View match prizes"
                   >
                     <Trophy className="h-3.5 w-3.5 text-amber-300" />
-                    <span className="font-mono-num">{goalCount}</span>
-                  </div>
+                    <span>WIN</span>
+                    <span className="font-mono-num text-white/85">· {goalCount}</span>
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -1764,6 +1937,120 @@ export default function App() {
                     <span className="font-mono-num">{profile.gems}</span>
                   </div>
                 </div>
+
+                {/* ≡ Match Menu & Rules Popover */}
+                {showGameMenuPopover && (
+                  <div className="animate-toast-in ios-glass-modal absolute left-0 top-11 z-30 w-60 rounded-2xl p-3 text-xs text-white shadow-2xl">
+                    <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                      <span className="font-display text-sm font-bold">Match Info</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowGameMenuPopover(false)}
+                        className="cursor-pointer rounded-full bg-white/15 p-1 hover:bg-white/25"
+                        aria-label="Close menu"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <div className="mt-2 space-y-1.5 text-[11px] text-white/85">
+                      <div className="flex justify-between">
+                        <span className="text-white/65">Variation</span>
+                        <span className="font-bold capitalize text-amber-200">{activeGame.variant}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-white/65">Team Up</span>
+                        <span className="font-bold">{activeGame.variant === 'team' ? '2v2 ON' : 'OFF'}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-white/65">Goal Tokens</span>
+                        <span className="font-mono-num font-bold">{goalCount}</span>
+                      </div>
+                      {onlineRoom && (
+                        <div className="flex justify-between">
+                          <span className="text-white/65">Room Code</span>
+                          <span className="font-mono-num font-bold text-emerald-200">{onlineRoom.code}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="mt-3 flex flex-col gap-1.5 border-t border-white/15 pt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfile((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+                        }}
+                        className="flex min-h-[34px] cursor-pointer items-center justify-between rounded-xl bg-white/12 px-3 font-semibold hover:bg-white/22"
+                      >
+                        <span>Sound</span>
+                        <span>{profile.soundEnabled ? 'ON' : 'OFF'}</span>
+                      </button>
+                      {!onlineRoom && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowGameMenuPopover(false);
+                            handleRematch();
+                          }}
+                          className="flex min-h-[34px] cursor-pointer items-center justify-center rounded-xl bg-white/12 px-3 font-semibold hover:bg-white/22"
+                        >
+                          Restart Match
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGameMenuPopover(false);
+                          handleBackToHome();
+                        }}
+                        className="flex min-h-[34px] cursor-pointer items-center justify-center rounded-xl bg-rose-500/80 px-3 font-bold text-white hover:bg-rose-500"
+                      >
+                        {onlineRoom ? 'Leave Room' : 'Save & Exit Home'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* WIN Trophy Prize Popover */}
+                {showWinPrizePopover && (() => {
+                  const firstPrize =
+                    onlineRoom && onlineRoom.stake > 0
+                      ? onlineRoom.stake * activeGame.players.length
+                      : 200;
+                  const secondPrize = onlineRoom && onlineRoom.stake > 0 ? 0 : 80;
+                  return (
+                    <div className="animate-toast-in ios-glass-modal absolute left-1/2 top-11 z-30 w-64 -translate-x-1/2 rounded-2xl p-3.5 text-white shadow-2xl">
+                      <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                        <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold capitalize">
+                          <Trophy className="h-4 w-4 text-amber-300" />
+                          {activeGame.variant} Prizes
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowWinPrizePopover(false)}
+                          className="cursor-pointer rounded-full bg-white/15 p-1 hover:bg-white/25"
+                          aria-label="Close prizes"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <div className="mt-2.5 space-y-2 text-xs">
+                        <div className="flex items-center justify-between rounded-xl bg-gradient-to-r from-amber-500/35 to-purple-700/40 px-3 py-2">
+                          <span className="font-extrabold text-amber-200">1st Place</span>
+                          <span className="inline-flex items-center gap-1 font-mono-num font-extrabold text-white">
+                            <Coins className="h-3.5 w-3.5 text-amber-300" />
+                            {firstPrize.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between rounded-xl bg-white/12 px-3 py-2">
+                          <span className="font-bold text-slate-200">2nd Place</span>
+                          <span className="inline-flex items-center gap-1 font-mono-num font-bold text-white/90">
+                            <Coins className="h-3.5 w-3.5 text-amber-200" />
+                            {secondPrize.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Tiny center progress badge (mirrors gold 0/5 medallion above top players) */}
@@ -1836,14 +2123,24 @@ export default function App() {
 
                 <div className="flex items-center gap-2">
                   {onlineRoom && (
-                    <button
-                      type="button"
-                      onClick={() => setShowEmotePicker((v) => !v)}
-                      className="ios-glass inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/30 active:scale-95"
-                    >
-                      <Smile className="h-3.5 w-3.5 text-amber-200" />
-                      <span>EMOJI</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowEmotePicker((v) => !v)}
+                        className="ios-glass inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/30 active:scale-95"
+                      >
+                        <Smile className="h-3.5 w-3.5 text-amber-200" />
+                        <span>EMOJI</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowEmotePicker((v) => !v)}
+                        className="ios-glass inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/30 active:scale-95"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 text-sky-200" />
+                        <span>CHAT</span>
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -2066,6 +2363,40 @@ export default function App() {
           </div>
         );
       })()}
+
+      {incomingChallenge && (
+        <div className="animate-toast-in ios-glass-modal fixed left-1/2 top-28 z-50 flex w-[92%] max-w-sm -translate-x-1/2 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-xs text-white shadow-2xl">
+          <div className="min-w-0">
+            <div className="truncate font-bold text-amber-200">
+              {incomingChallenge.fromName} challenged you!
+            </div>
+            <div className="font-mono-num text-[11px] text-white/80">
+              Room {incomingChallenge.roomCode}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const code = incomingChallenge.roomCode;
+                setIncomingChallenge(null);
+                handleJoinOnline(code);
+              }}
+              className="cursor-pointer rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-[#062417]"
+            >
+              Join
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingChallenge(null)}
+              aria-label="Dismiss challenge"
+              className="cursor-pointer rounded-xl bg-white/15 p-1.5 text-white hover:bg-white/25"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div

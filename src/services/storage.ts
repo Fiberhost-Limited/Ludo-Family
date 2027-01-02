@@ -27,6 +27,13 @@ export interface FacebookConnection {
   avatarUrl: string | null;
 }
 
+export interface GoogleConnection {
+  googleId: string;
+  name: string;
+  email: string | null;
+  avatarUrl: string | null;
+}
+
 export interface PlayerProfile {
   playerId: string;
   name: string;
@@ -35,6 +42,8 @@ export interface PlayerProfile {
   customPhotoDataUrl?: string | null;
   avatarMode?: 'photo' | 'emblem' | 'legend';
   facebook?: FacebookConnection | null;
+  google?: GoogleConnection | null;
+  authProvider?: 'guest' | 'facebook' | 'google';
   coins: number;
   gems: number;
   rerollTokens: number;
@@ -115,6 +124,8 @@ export function getDefaultProfile(): PlayerProfile {
     customPhotoDataUrl: null,
     avatarMode: 'emblem',
     facebook: null,
+    google: null,
+    authProvider: 'guest',
     coins: 500,
     gems: 15,
     rerollTokens: 1,
@@ -212,10 +223,39 @@ export function loadProfile(): PlayerProfile {
                 : null,
           }
         : null;
+    const safeGoogle: GoogleConnection | null =
+      parsed.google &&
+      typeof parsed.google.googleId === 'string' &&
+      /^[a-zA-Z0-9_-]{6,64}$/.test(parsed.google.googleId)
+        ? {
+            googleId: parsed.google.googleId,
+            name:
+              typeof parsed.google.name === 'string'
+                ? parsed.google.name.slice(0, 18)
+                : defaults.name,
+            email:
+              typeof parsed.google.email === 'string'
+                ? parsed.google.email.slice(0, 120)
+                : null,
+            avatarUrl:
+              typeof parsed.google.avatarUrl === 'string' &&
+              parsed.google.avatarUrl.startsWith('https://')
+                ? parsed.google.avatarUrl
+                : null,
+          }
+        : null;
+    const safeAuthProvider: 'guest' | 'facebook' | 'google' =
+      parsed.authProvider === 'facebook' || parsed.authProvider === 'google'
+        ? parsed.authProvider
+        : safeFb
+          ? 'facebook'
+          : safeGoogle
+            ? 'google'
+            : 'guest';
     const safeAvatarUrl =
       typeof parsed.avatarUrl === 'string' && parsed.avatarUrl.startsWith('https://')
         ? parsed.avatarUrl
-        : safeFb?.avatarUrl ?? null;
+        : safeFb?.avatarUrl ?? safeGoogle?.avatarUrl ?? null;
     const safeCustomPhoto =
       typeof parsed.customPhotoDataUrl === 'string' &&
       /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(parsed.customPhotoDataUrl) &&
@@ -238,6 +278,8 @@ export function loadProfile(): PlayerProfile {
       customPhotoDataUrl: safeCustomPhoto,
       avatarMode: safeAvatarMode,
       facebook: safeFb,
+      google: safeGoogle,
+      authProvider: safeAuthProvider,
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.round(parsed.coins)) : defaults.coins,
       gems: typeof parsed.gems === 'number' && Number.isFinite(parsed.gems) ? Math.max(0, Math.round(parsed.gems)) : defaults.gems,
       rerollTokens: typeof parsed.rerollTokens === 'number' && Number.isFinite(parsed.rerollTokens) ? Math.max(0, Math.round(parsed.rerollTokens)) : defaults.rerollTokens,

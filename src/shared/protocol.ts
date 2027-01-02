@@ -1,5 +1,7 @@
 import type { LudoGameState, LudoVariant, PlayerCareerStats, PlayerColor } from './ludoEngine.ts';
 
+export type ClubCategory = 'Family' | 'Friends' | 'Fun' | 'Party';
+
 export interface PublicRoomSummary {
   code: string;
   hostName: string;
@@ -21,6 +23,13 @@ export interface FriendEntry {
   stats: PlayerCareerStats | null;
 }
 
+export interface GoogleAccountInfo {
+  googleId: string;
+  name: string;
+  email: string | null;
+  avatarUrl: string | null;
+}
+
 export interface FriendsApiResponse {
   facebookConfigured: boolean;
   facebookConnected: boolean;
@@ -29,9 +38,72 @@ export interface FriendsApiResponse {
     name: string;
     avatarUrl: string | null;
   } | null;
+  googleConfigured: boolean;
+  googleConnected: boolean;
+  googleUser: GoogleAccountInfo | null;
   onlineFriends: FriendEntry[];
   allFriends: FriendEntry[];
   error?: string;
+}
+
+export interface BuddySummary {
+  profileId: string;
+  name: string;
+  avatarUrl: string | null;
+  authProvider: 'guest' | 'facebook' | 'google';
+  online: boolean;
+  roomCode: string | null;
+  stats: PlayerCareerStats | null;
+}
+
+export interface BuddyRequestEntry {
+  id: string;
+  fromProfileId: string;
+  toProfileId: string;
+  otherName: string;
+  otherAvatarUrl: string | null;
+  otherOnline: boolean;
+  createdAt: number;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  fromProfileId: string;
+  toProfileId: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface SocialOverviewResponse {
+  buddies: BuddySummary[];
+  incomingRequests: BuddyRequestEntry[];
+  outgoingRequests: BuddyRequestEntry[];
+  maxBuddies: number;
+}
+
+export interface ClubSummary {
+  id: string;
+  name: string;
+  region: string;
+  category: ClubCategory;
+  ownerProfileId: string;
+  ownerName: string;
+  followerCount: number;
+  onlineCount: number;
+  isFollowing: boolean;
+  accentHue: number;
+  level: number;
+  createdAt: number;
+}
+
+export interface ClubsApiResponse {
+  clubs: ClubSummary[];
+  topOwners: Array<{
+    profileId: string;
+    name: string;
+    avatarUrl: string | null;
+    followers: number;
+  }>;
 }
 
 export interface RoomEmote {
@@ -73,6 +145,8 @@ export type ClientMessage =
   | { type: 'game:roll' }
   | { type: 'game:move'; pawnId: number }
   | { type: 'game:emote'; text: string }
+  | { type: 'chat:send'; toProfileId: string; text: string }
+  | { type: 'buddy:challenge'; toProfileId: string; roomCode: string }
   | { type: 'room:rematch' }
   | { type: 'room:leave' };
 
@@ -82,4 +156,7 @@ export type ServerMessage =
   | { type: 'room:error'; message: string }
   | { type: 'room:left' }
   | { type: 'game:emote'; emote: RoomEmote }
+  | { type: 'chat:message'; message: ChatMessageItem }
+  | { type: 'buddy:request_notify'; fromName: string }
+  | { type: 'buddy:challenge_notify'; fromName: string; roomCode: string }
   | { type: 'game:sound'; kind: 'roll' | 'move' | 'capture' | 'home' | 'triple_six' | 'no_move' | 'win' };

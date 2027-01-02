@@ -20,26 +20,37 @@ import {
   type PlayerColor,
 } from './src/shared/ludoEngine.ts';
 import type {
+  BuddyRequestEntry,
+  BuddySummary,
   ClientMessage,
+  ClubsApiResponse,
+  ClubSummary,
   FriendEntry,
   FriendsApiResponse,
   PublicRoomSummary,
   RoomEmote,
   RoomSnapshot,
   ServerMessage,
+  SocialOverviewResponse,
 } from './src/shared/protocol.ts';
 import {
+  GOOGLE_SESSION_COOKIE_NAME,
+  GOOGLE_STATE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   consumeOAuthState,
   createOAuthState,
   deleteFacebookSession,
+  deleteGoogleSession,
   getFacebookSession,
+  getGoogleSession,
   getRedirectUri,
   isAllowedRequestOrigin,
+  isSafeGoogleAvatarUrl,
   isSafeMetaAvatarUrl,
   renderOAuthCallbackHtml,
   saveFacebookSession,
+  saveGoogleSession,
 } from './server/oauthHelpers.ts';
 import {
   getProfileByFbId,
@@ -49,6 +60,28 @@ import {
   sanitizeProfileId,
   upsertProfile,
 } from './server/profileStore.ts';
+import {
+  ALLOWED_CLUB_CATEGORIES,
+  ALLOWED_CLUB_REGIONS,
+  MAX_BUDDIES_PER_PLAYER,
+  appendChatMessage,
+  areBuddies,
+  createBuddyRequest,
+  createClub,
+  getBuddyIds,
+  getBuddyRequestsFor,
+  getChatHistory,
+  getClubById,
+  getRecentClubIds,
+  listClubs,
+  loadSocialFromDisk,
+  recordClubVisit,
+  removeBuddy,
+  respondBuddyRequest,
+  sanitizeClubText,
+  toggleFollowClub,
+  type ClubCategory,
+} from './server/socialStore.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
 const BOT_NAMES = ['Arya', 'Kabir', 'Mei', 'Leo', 'Zara', 'Niko'];
@@ -60,6 +93,11 @@ const ROOM_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const FB_GRAPH_BASE = 'https://graph.facebook.com/v21.0';
 const FB_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FB_SCOPE = 'public_profile,user_friends';
+
+const GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const GOOGLE_USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
+const GOOGLE_SCOPE = 'openid profile email';
 
 const BASE_COOKIE_OPTIONS = {
   httpOnly: true,
@@ -73,6 +111,13 @@ const STATE_COOKIE_OPTIONS = {
   secure: true,
   sameSite: 'none' as const,
   path: '/auth/callback',
+};
+
+const GOOGLE_STATE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/google/callback',
 };
 
 interface ConnectedClient {
@@ -103,6 +148,21 @@ const activeClients = new Set<ConnectedClient>();
 
 function isFacebookConfigured(): boolean {
   return Boolean(process.env['FACEBOOK_APP_ID'] && process.env['FACEBOOK_APP_SECRET']);
+}
+
+function isGoogleConfigured(): boolean {
+  return Boolean(process.env['GOOGLE_CLIENT_ID'] && process.env['GOOGLE_CLIENT_SECRET']);
+}
+
+function sendToProfile(profileId: string, msg: ServerMessage): number {
+  let count = 0;
+  for (const c of activeClients) {
+    if (c.ws.readyState === WebSocket.OPEN && c.profileId === profileId) {
+      send(c.ws, msg);
+      count++;
+    }
+  }
+  return count;
 }
 
 function getOnlineStatusForProfile(profileId: string | null, fbId: string | null): {
@@ -360,6 +420,7 @@ async function fetchFacebookFriends(accessToken: string): Promise<FriendEntry[]>
 
 async function startServer() {
   loadProfilesFromDisk();
+  loadSocialFromDisk();
 
   const app = express();
   app.set('trust proxy', 1);
@@ -394,6 +455,15 @@ async function startServer() {
 
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const fbSession = getFacebookSession(sid);
+    const gSid = req.cookies?.[GOOGLE_SESSION_COOKIE_NAME] as string | undefined;
+    const googleSession = getGoogleSession(gSid);
+
+    const verifiedAvatar = fbSession?.avatarUrl ?? googleSession?.avatarUrl;
+    const verifiedProvider: 'guest' | 'facebook' | 'google' | undefined = fbSession
+      ? 'facebook'
+      : googleSession
+        ? 'google'
+        : undefined;
 
     const saved = upsertProfile({
       profileId,
@@ -406,13 +476,11 @@ async function startServer() {
             sixesRolled: Number(body.stats.sixesRolled),
           }
         : undefined,
-      // Only attach verified Facebook identity from server-side OAuth session
-      ...(fbSession
-        ? {
-            verifiedFbId: fbSession.fbId,
-            verifiedAvatarUrl: fbSession.avatarUrl,
-          }
-        : {}),
+      // Only attach verified OAuth identities from server-side sessions
+      ...(fbSession ? { verifiedFbId: fbSession.fbId } : {}),
+      ...(googleSession ? { verifiedGoogleId: googleSession.googleId } : {}),
+      ...(verifiedAvatar ? { verifiedAvatarUrl: verifiedAvatar } : {}),
+      ...(verifiedProvider ? { verifiedAuthProvider: verifiedProvider } : {}),
     });
 
     if (!saved) {
@@ -425,6 +493,8 @@ async function startServer() {
         name: saved.name,
         avatarUrl: saved.avatarUrl,
         fbId: saved.fbId,
+        googleId: saved.googleId,
+        authProvider: saved.authProvider,
         stats: saved.stats,
       },
     });
@@ -443,7 +513,7 @@ async function startServer() {
     }
 
     const profileId = sanitizeProfileId(req.query['profileId']);
-    const { state, nonce } = createOAuthState(profileId);
+    const { state, nonce } = createOAuthState(profileId, 'facebook');
     res.cookie(STATE_COOKIE_NAME, nonce, {
       ...STATE_COOKIE_OPTIONS,
       maxAge: 10 * 60 * 1000,
@@ -468,12 +538,12 @@ async function startServer() {
 
     res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_OPTIONS);
 
-    const consumed = consumeOAuthState(state, stateNonce);
+    const consumed = consumeOAuthState(state, stateNonce, 'facebook');
     if (error || !code || !consumed.ok) {
       res
         .status(400)
         .type('html')
-        .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state'));
+        .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state', 'facebook'));
       return;
     }
 
@@ -518,6 +588,7 @@ async function startServer() {
         name: fbName,
         verifiedFbId: fbId,
         verifiedAvatarUrl: avatarUrl,
+        verifiedAuthProvider: 'facebook',
       });
 
       const sessionId = crypto.randomBytes(32).toString('hex');
@@ -533,13 +604,13 @@ async function startServer() {
         ...BASE_COOKIE_OPTIONS,
         maxAge: 7 * 24 * 60 * 60 * 1000,
       });
-      res.type('html').send(renderOAuthCallbackHtml(true));
+      res.type('html').send(renderOAuthCallbackHtml(true, undefined, 'facebook'));
     } catch (err) {
       console.error('Facebook OAuth callback error:', err);
       res
         .status(500)
         .type('html')
-        .send(renderOAuthCallbackHtml(false, 'Facebook sign-in failed'));
+        .send(renderOAuthCallbackHtml(false, 'Facebook sign-in failed', 'facebook'));
     }
   });
 
@@ -572,17 +643,186 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // 6. Friends List (Online + All Facebook Friends who play Ludo Family)
+  // 5b. Google OAuth 2.0 Authorization URL
+  app.get('/api/auth/google/url', (req, res) => {
+    const clientId = process.env['GOOGLE_CLIENT_ID'];
+    const clientSecret = process.env['GOOGLE_CLIENT_SECRET'];
+    if (!clientId || !clientSecret) {
+      res.status(400).json({
+        error: 'Google Login needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Settings > Secrets.',
+        configured: false,
+      });
+      return;
+    }
+
+    const profileId = sanitizeProfileId(req.query['profileId']);
+    const { state, nonce } = createOAuthState(profileId, 'google');
+    res.cookie(GOOGLE_STATE_COOKIE_NAME, nonce, {
+      ...GOOGLE_STATE_COOKIE_OPTIONS,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getRedirectUri('/auth/google/callback'),
+      response_type: 'code',
+      scope: GOOGLE_SCOPE,
+      state,
+      prompt: 'select_account',
+    });
+    res.json({ url: `${GOOGLE_AUTHORIZE_URL}?${params.toString()}` });
+  });
+
+  // 5c. Google OAuth 2.0 Callback handler (both with & without trailing slash)
+  app.get(['/auth/google/callback', '/auth/google/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[GOOGLE_STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(GOOGLE_STATE_COOKIE_NAME, GOOGLE_STATE_COOKIE_OPTIONS);
+
+    const consumed = consumeOAuthState(state, stateNonce, 'google');
+    if (error || !code || !consumed.ok) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired Google OAuth state', 'google'));
+      return;
+    }
+
+    try {
+      const clientId = process.env['GOOGLE_CLIENT_ID'] || '';
+      const clientSecret = process.env['GOOGLE_CLIENT_SECRET'] || '';
+      const form = new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: getRedirectUri('/auth/google/callback'),
+        grant_type: 'authorization_code',
+      });
+
+      const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+      });
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        error_description?: string;
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || 'Google token exchange failed');
+      }
+
+      const infoResp = await fetch(GOOGLE_USERINFO_URL, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      const info = (await infoResp.json()) as {
+        sub?: string;
+        name?: string;
+        email?: string;
+        picture?: string;
+      };
+      if (!infoResp.ok || !info.sub) {
+        throw new Error('Could not load Google account profile');
+      }
+
+      const googleId = sanitizeProfileId(String(info.sub));
+      const googleName = sanitizeDisplayName(info.name || info.email?.split('@')[0] || 'Player');
+      const email = typeof info.email === 'string' ? info.email.slice(0, 120) : null;
+      const avatarUrl = isSafeGoogleAvatarUrl(info.picture);
+      const profileId = consumed.profileId || `gg_${googleId}`;
+
+      upsertProfile({
+        profileId,
+        name: googleName,
+        verifiedGoogleId: googleId,
+        verifiedAvatarUrl: avatarUrl,
+        verifiedAuthProvider: 'google',
+      });
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveGoogleSession(sessionId, {
+        googleId,
+        name: googleName,
+        email,
+        avatarUrl,
+        profileId,
+      });
+
+      res.cookie(GOOGLE_SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true, undefined, 'google'));
+    } catch (err) {
+      console.error('Google OAuth callback error:', err);
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Google sign-in failed', 'google'));
+    }
+  });
+
+  // 5d. Google Auth Status
+  app.get('/api/auth/google/status', (req, res) => {
+    const gSid = req.cookies?.[GOOGLE_SESSION_COOKIE_NAME] as string | undefined;
+    const session = getGoogleSession(gSid);
+    res.json({
+      configured: isGoogleConfigured(),
+      connected: Boolean(session),
+      user: session
+        ? {
+            googleId: session.googleId,
+            name: session.name,
+            email: session.email,
+            avatarUrl: session.avatarUrl,
+          }
+        : null,
+    });
+  });
+
+  // 5e. Google Logout (Origin-checked CSRF protection for SameSite=None cookie mutation)
+  app.post('/api/auth/google/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const gSid = req.cookies?.[GOOGLE_SESSION_COOKIE_NAME] as string | undefined;
+    deleteGoogleSession(gSid);
+    res.clearCookie(GOOGLE_SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.json({ ok: true });
+  });
+
+  // 6. Friends List (Facebook + Google connection state + Online/All Facebook Friends)
   app.get('/api/friends', async (req, res) => {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const session = getFacebookSession(sid);
-    const configured = isFacebookConfigured();
+    const fbConfigured = isFacebookConfigured();
+
+    const gSid = req.cookies?.[GOOGLE_SESSION_COOKIE_NAME] as string | undefined;
+    const gSession = getGoogleSession(gSid);
+    const googleConfigured = isGoogleConfigured();
+
+    const googleUser = gSession
+      ? {
+          googleId: gSession.googleId,
+          name: gSession.name,
+          email: gSession.email,
+          avatarUrl: gSession.avatarUrl,
+        }
+      : null;
 
     if (!session) {
       const payload: FriendsApiResponse = {
-        facebookConfigured: configured,
+        facebookConfigured: fbConfigured,
         facebookConnected: false,
         currentUser: null,
+        googleConfigured,
+        googleConnected: Boolean(gSession),
+        googleUser,
         onlineFriends: [],
         allFriends: [],
       };
@@ -598,17 +838,297 @@ async function startServer() {
     const onlineFriends = allFriends.filter((f) => f.online);
 
     const payload: FriendsApiResponse = {
-      facebookConfigured: configured,
+      facebookConfigured: fbConfigured,
       facebookConnected: true,
       currentUser: {
         fbId: session.fbId,
         name: session.name,
         avatarUrl: session.avatarUrl,
       },
+      googleConfigured,
+      googleConnected: Boolean(gSession),
+      googleUser,
       onlineFriends,
       allFriends,
     };
     res.json(payload);
+  });
+
+  // 7. Social Overview: Game Buddies & Requests
+  app.get('/api/social', (req, res) => {
+    const profileId = sanitizeProfileId(req.query['profileId']);
+    if (!profileId || profileId.length < 6) {
+      const empty: SocialOverviewResponse = {
+        buddies: [],
+        incomingRequests: [],
+        outgoingRequests: [],
+        maxBuddies: MAX_BUDDIES_PER_PLAYER,
+      };
+      res.json(empty);
+      return;
+    }
+
+    const buddyIds = getBuddyIds(profileId);
+    const buddies: BuddySummary[] = buddyIds.map((bid) => {
+      const p = getProfileById(bid);
+      const status = getOnlineStatusForProfile(bid, p?.fbId ?? null);
+      return {
+        profileId: bid,
+        name: p?.name ?? 'Player',
+        avatarUrl: p?.avatarUrl ?? null,
+        authProvider: p?.authProvider ?? 'guest',
+        online: status.online,
+        roomCode: status.roomCode,
+        stats: p?.stats ?? null,
+      };
+    });
+    buddies.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const { incoming, outgoing } = getBuddyRequestsFor(profileId);
+    const mapReq = (r: { id: string; fromProfileId: string; toProfileId: string; createdAt: number }, otherId: string): BuddyRequestEntry => {
+      const other = getProfileById(otherId);
+      const status = getOnlineStatusForProfile(otherId, other?.fbId ?? null);
+      return {
+        id: r.id,
+        fromProfileId: r.fromProfileId,
+        toProfileId: r.toProfileId,
+        otherName: other?.name ?? 'Player',
+        otherAvatarUrl: other?.avatarUrl ?? null,
+        otherOnline: status.online,
+        createdAt: r.createdAt,
+      };
+    };
+
+    const payload: SocialOverviewResponse = {
+      buddies,
+      incomingRequests: incoming.map((r) => mapReq(r, r.fromProfileId)),
+      outgoingRequests: outgoing.map((r) => mapReq(r, r.toProfileId)),
+      maxBuddies: MAX_BUDDIES_PER_PLAYER,
+    };
+    res.json(payload);
+  });
+
+  app.post('/api/buddies/request', (req, res) => {
+    const body = req.body as { fromProfileId?: unknown; toProfileId?: unknown };
+    const fromId = sanitizeProfileId(body?.fromProfileId);
+    const toId = sanitizeProfileId(body?.toProfileId);
+    if (!fromId || fromId.length < 6 || !toId || toId.length < 6) {
+      res.status(400).json({ error: 'Enter a valid Player ID.' });
+      return;
+    }
+    const target = getProfileById(toId);
+    if (!target) {
+      res.status(404).json({ error: 'No player found with that Player ID yet.' });
+      return;
+    }
+    const result = createBuddyRequest(fromId, toId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    const sender = getProfileById(fromId);
+    sendToProfile(toId, {
+      type: 'buddy:request_notify',
+      fromName: sender?.name ?? 'A player',
+    });
+    res.json({ ok: true, autoAccepted: Boolean(result.autoAccepted) });
+  });
+
+  app.post('/api/buddies/respond', (req, res) => {
+    const body = req.body as {
+      profileId?: unknown;
+      requestId?: unknown;
+      action?: unknown;
+    };
+    const profileId = sanitizeProfileId(body?.profileId);
+    const requestId = typeof body?.requestId === 'string' ? body.requestId.trim() : '';
+    const action = body?.action === 'accept' ? 'accept' : body?.action === 'reject' ? 'reject' : null;
+    if (!profileId || !requestId || !action) {
+      res.status(400).json({ error: 'Invalid request response.' });
+      return;
+    }
+    const result = respondBuddyRequest(requestId, profileId, action);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/buddies/remove', (req, res) => {
+    const body = req.body as { profileId?: unknown; buddyProfileId?: unknown };
+    const profileId = sanitizeProfileId(body?.profileId);
+    const buddyProfileId = sanitizeProfileId(body?.buddyProfileId);
+    if (!profileId || !buddyProfileId) {
+      res.status(400).json({ error: 'Invalid buddy ID.' });
+      return;
+    }
+    removeBuddy(profileId, buddyProfileId);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/chat/:peerId', (req, res) => {
+    const profileId = sanitizeProfileId(req.query['profileId']);
+    const peerId = sanitizeProfileId(req.params['peerId']);
+    if (!profileId || !peerId) {
+      res.status(400).json({ error: 'Valid profile and peer ID required.' });
+      return;
+    }
+    if (!areBuddies(profileId, peerId)) {
+      res.status(403).json({ error: 'You can only chat with accepted Game Buddies.' });
+      return;
+    }
+    res.json({ messages: getChatHistory(profileId, peerId) });
+  });
+
+  // 8. Clubs API
+  app.get('/api/clubs', (req, res) => {
+    const profileId = sanitizeProfileId(req.query['profileId']);
+    const mode = typeof req.query['mode'] === 'string' ? req.query['mode'] : 'explore';
+    const region = typeof req.query['region'] === 'string' ? req.query['region'] : 'Global';
+    const q = sanitizeClubText(req.query['q'], 26).toLowerCase();
+    const mySub = typeof req.query['mySub'] === 'string' ? req.query['mySub'] : 'followed';
+
+    const allStored = listClubs();
+    const recentIds = profileId ? getRecentClubIds(profileId) : [];
+    const recentRank = new Map<string, number>();
+    recentIds.forEach((id, i) => recentRank.set(id, i));
+
+    const summaries: ClubSummary[] = allStored.map((c) => {
+      const onlineCount = c.followers.filter((fid) => getOnlineStatusForProfile(fid, null).online).length;
+      return {
+        id: c.id,
+        name: c.name,
+        region: c.region,
+        category: c.category,
+        ownerProfileId: c.ownerProfileId,
+        ownerName: c.ownerName,
+        followerCount: c.followers.length,
+        onlineCount,
+        isFollowing: Boolean(profileId && c.followers.includes(profileId)),
+        accentHue: c.accentHue,
+        level: c.level,
+        createdAt: c.createdAt,
+      };
+    });
+
+    let filtered = summaries;
+    if (region && region !== 'Global' && ALLOWED_CLUB_REGIONS.has(region)) {
+      filtered = filtered.filter((c) => c.region === region);
+    }
+    if (q) {
+      filtered = filtered.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.ownerName.toLowerCase().includes(q) ||
+          c.region.toLowerCase().includes(q),
+      );
+    }
+    if (mode === 'my') {
+      if (mySub === 'recents') {
+        filtered = filtered
+          .filter((c) => recentRank.has(c.id))
+          .sort((a, b) => (recentRank.get(a.id) ?? 99) - (recentRank.get(b.id) ?? 99));
+      } else {
+        filtered = filtered.filter((c) => c.isFollowing || c.ownerProfileId === profileId);
+      }
+    } else if (mode === 'hot') {
+      filtered = [...filtered].sort((a, b) => {
+        const scoreA = a.onlineCount * 5 + a.followerCount;
+        const scoreB = b.onlineCount * 5 + b.followerCount;
+        return scoreB - scoreA || b.createdAt - a.createdAt;
+      });
+    } else {
+      filtered = [...filtered].sort((a, b) => b.createdAt - a.createdAt);
+    }
+
+    const ownerMap = new Map<string, { profileId: string; name: string; avatarUrl: string | null; followers: number }>();
+    for (const c of allStored) {
+      const prev = ownerMap.get(c.ownerProfileId);
+      const ownerProfile = getProfileById(c.ownerProfileId);
+      if (prev) {
+        prev.followers += c.followers.length;
+      } else {
+        ownerMap.set(c.ownerProfileId, {
+          profileId: c.ownerProfileId,
+          name: ownerProfile?.name ?? c.ownerName,
+          avatarUrl: ownerProfile?.avatarUrl ?? null,
+          followers: c.followers.length,
+        });
+      }
+    }
+    const topOwners = Array.from(ownerMap.values())
+      .sort((a, b) => b.followers - a.followers)
+      .slice(0, 6);
+
+    const payload: ClubsApiResponse = {
+      clubs: filtered.slice(0, 40),
+      topOwners,
+    };
+    res.json(payload);
+  });
+
+  app.post('/api/clubs', (req, res) => {
+    const body = req.body as {
+      profileId?: unknown;
+      ownerName?: unknown;
+      name?: unknown;
+      region?: unknown;
+      category?: unknown;
+    };
+    const ownerProfileId = sanitizeProfileId(body?.profileId);
+    if (!ownerProfileId || ownerProfileId.length < 6) {
+      res.status(400).json({ error: 'Valid profile ID is required.' });
+      return;
+    }
+    const storedOwner = getProfileById(ownerProfileId);
+    const ownerName = sanitizeDisplayName(body?.ownerName || storedOwner?.name || 'Player');
+    const name = sanitizeClubText(body?.name, 26);
+    const region = typeof body?.region === 'string' && ALLOWED_CLUB_REGIONS.has(body.region) ? body.region : 'Bangladesh';
+    const rawCat = body?.category as ClubCategory;
+    const category: ClubCategory = ALLOWED_CLUB_CATEGORIES.has(rawCat) ? rawCat : 'Family';
+
+    const result = createClub({ name, region, category, ownerProfileId, ownerName });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, club: result.club });
+  });
+
+  app.post('/api/clubs/:id/follow', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as { profileId?: unknown };
+    const profileId = sanitizeProfileId(body?.profileId);
+    if (!clubId || !profileId) {
+      res.status(400).json({ error: 'Invalid club or profile ID.' });
+      return;
+    }
+    const updated = toggleFollowClub(clubId, profileId);
+    if (!updated) {
+      res.status(404).json({ error: 'Club not found.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      followerCount: updated.followers.length,
+      isFollowing: updated.followers.includes(profileId),
+    });
+  });
+
+  app.post('/api/clubs/:id/visit', (req, res) => {
+    const clubId = typeof req.params['id'] === 'string' ? req.params['id'].trim() : '';
+    const body = req.body as { profileId?: unknown };
+    const profileId = sanitizeProfileId(body?.profileId);
+    if (!clubId || !profileId || !getClubById(clubId)) {
+      res.status(404).json({ error: 'Club not found.' });
+      return;
+    }
+    recordClubVisit(profileId, clubId);
+    res.json({ ok: true });
   });
 
   app.get('/api/rooms', (_req, res) => {
@@ -995,6 +1515,36 @@ async function startServer() {
             timestamp: Date.now(),
           };
           broadcastEmote(room, emote);
+          return;
+        }
+
+        case 'chat:send': {
+          if (!client.profileId) return;
+          const toId = sanitizeProfileId(msg.toProfileId);
+          if (!toId || !areBuddies(client.profileId, toId)) {
+            send(ws, { type: 'room:error', message: 'You can only message accepted Game Buddies.' });
+            return;
+          }
+          const savedMsg = appendChatMessage(client.profileId, toId, msg.text);
+          if (!savedMsg) return;
+          send(ws, { type: 'chat:message', message: savedMsg });
+          if (toId !== client.profileId) {
+            sendToProfile(toId, { type: 'chat:message', message: savedMsg });
+          }
+          return;
+        }
+
+        case 'buddy:challenge': {
+          if (!client.profileId) return;
+          const toId = sanitizeProfileId(msg.toProfileId);
+          const code = sanitizeCode(msg.roomCode);
+          if (!toId || !code || !rooms.has(code)) return;
+          const sender = getProfileById(client.profileId);
+          sendToProfile(toId, {
+            type: 'buddy:challenge_notify',
+            fromName: sender?.name ?? 'Your buddy',
+            roomCode: code,
+          });
           return;
         }
 
